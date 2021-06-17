@@ -102,6 +102,7 @@ void dump_backtrace(struct pt_regs *regs, struct task_struct *tsk)
 {
 	struct stackframe frame;
 	int skip = 0;
+	unsigned long frame_fp_saved;
 
 	pr_debug("%s(regs = %p tsk = %p)\n", __func__, regs, tsk);
 
@@ -133,6 +134,7 @@ void dump_backtrace(struct pt_regs *regs, struct task_struct *tsk)
 
 	printk("Call trace:\n");
 	do {
+		frame_fp_saved = frame.fp;
 		/* skip until specified stack frame */
 		if (!skip) {
 			dump_backtrace_entry(frame.pc);
@@ -147,7 +149,7 @@ void dump_backtrace(struct pt_regs *regs, struct task_struct *tsk)
 			 */
 			dump_backtrace_entry(regs->pc);
 		}
-	} while (!unwind_frame(tsk, &frame));
+	} while (!unwind_frame(tsk, &frame) && (frame_fp_saved != frame.fp));
 
 	put_task_stack(tsk);
 }
@@ -157,6 +159,38 @@ void show_stack(struct task_struct *tsk, unsigned long *sp)
 	dump_backtrace(NULL, tsk);
 	barrier();
 }
+
+int irqsoff_unwind_backtrace(unsigned long *ip)
+{
+	struct stackframe frame;
+	int call_lvl = 0;
+	unsigned long frame_fp_saved;
+
+	if (!try_get_task_stack(current))
+		return 0;
+
+	frame.fp = (unsigned long)__builtin_frame_address(0);
+	frame.pc = (unsigned long)irqsoff_unwind_backtrace;
+
+	for (call_lvl = 0; call_lvl < 6; call_lvl++) {
+		int urc;
+
+		frame_fp_saved = frame.fp;
+		urc = irqsoff_unwind_frame(current, &frame);
+		if (urc < 0)
+			break;
+
+		if (frame_fp_saved == frame.fp)
+			break;
+
+		ip[call_lvl] = frame.pc;
+	}
+
+	put_task_stack(current);
+
+	return call_lvl;
+}
+EXPORT_SYMBOL(irqsoff_unwind_backtrace);
 
 #ifdef CONFIG_PREEMPT
 #define S_PREEMPT " PREEMPT"

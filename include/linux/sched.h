@@ -219,6 +219,44 @@ extern cpumask_var_t			cpu_isolated_map;
 
 extern void scheduler_tick(void);
 
+#ifdef CONFIG_SPRD_CORE_CTL
+extern int sched_isolate_count(const cpumask_t *mask, bool include_offline);
+extern int sched_isolate_cpu(int cpu);
+extern int sched_unisolate_cpu(int cpu);
+extern int sched_unisolate_cpu_unlocked(int cpu);
+extern int ctrl_max_min_core_api(unsigned int cpu_num,
+				int type, unsigned int cluster_id);
+extern int ctrl_core_api(struct cpumask *target, int type);
+#else
+static inline int sched_isolate_count(const cpumask_t *mask,
+				      bool include_offline)
+{
+	cpumask_t count_mask;
+
+	if (include_offline)
+		cpumask_andnot(&count_mask, mask, cpu_online_mask);
+	else
+		return 0;
+
+	return cpumask_weight(&count_mask);
+}
+
+static inline int sched_isolate_cpu(int cpu)
+{
+	return 0;
+}
+
+static inline int sched_unisolate_cpu(int cpu)
+{
+	return 0;
+}
+
+static inline int sched_unisolate_cpu_unlocked(int cpu)
+{
+	return 0;
+}
+#endif
+
 #define	MAX_SCHEDULE_TIMEOUT		LONG_MAX
 
 extern long schedule_timeout(long timeout);
@@ -463,6 +501,8 @@ struct sched_entity {
 	u64				sum_exec_runtime;
 	u64				vruntime;
 	u64				prev_sum_exec_runtime;
+	u64				s_sum_exec_runtime;
+	u64				b_sum_exec_runtime;
 
 	u64				nr_migrations;
 
@@ -489,7 +529,7 @@ struct sched_entity {
 };
 
 #ifdef CONFIG_SCHED_WALT
-#define RAVG_HIST_SIZE_MAX  5
+#define RAVG_HIST_SIZE_MAX  6
 
 /* ravg represents frequency scaled cpu-demand of tasks */
 struct ravg {
@@ -516,7 +556,7 @@ struct ravg {
 	 * statistics (rq->prev_runnable_sum) in previous window
 	 */
 	u64 mark_start;
-	u32 sum, demand;
+	u32 sum, demand, sum_latest;
 	u32 sum_history[RAVG_HIST_SIZE_MAX];
 	u32 curr_window, prev_window;
 	u16 active_windows;
@@ -1249,6 +1289,9 @@ struct task_struct {
 	 */
 	randomized_struct_fields_end
 
+#ifdef CONFIG_UID_PAGELIST
+	int hotness;
+#endif
 	/* CPU-specific state of this task: */
 	struct thread_struct		thread;
 
@@ -1465,6 +1508,9 @@ extern struct pid *cad_pid;
 #define PF_MUTEX_TESTER		0x20000000	/* Thread belongs to the rt mutex tester */
 #define PF_FREEZER_SKIP		0x40000000	/* Freezer should not count it as freezable */
 #define PF_SUSPEND_TASK		0x80000000      /* This thread called freeze_processes() and should not be frozen */
+/* ZTE_ADD FOR CPUFREEZER begin */
+#define PF_BINDER_NOFREEZE	0x02000000	/* do not freeze the task for binder call */
+/* ZTE_ADD FOR CPUFREEZER end */
 
 /*
  * Only the _current_ task can read/write to tsk->flags, but other

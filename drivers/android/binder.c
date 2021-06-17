@@ -77,6 +77,9 @@
 #include "binder_alloc.h"
 #include "binder_internal.h"
 #include "binder_trace.h"
+/**** ZTE_ADD FOR CPUFREEZER begin ****/
+#include <stdbool.h>
+/**** ZTE_ADD FOR CPUFREEZER end ****/
 
 static HLIST_HEAD(binder_deferred_list);
 static DEFINE_MUTEX(binder_deferred_lock);
@@ -106,6 +109,11 @@ DEFINE_SHOW_ATTRIBUTE(proc);
 
 #define FORBIDDEN_MMAP_FLAGS                (VM_WRITE)
 
+/**** ZTE_ADD FOR CPUFREEZER begin ****/
+#ifndef ZTE_FEATURE_CGROUP_FREEZER_V2
+#define ZTE_FEATURE_CGROUP_FREEZER_V2            false
+#endif
+/**** ZTE_ADD FOR CPUFREEZER end ****/
 enum {
 	BINDER_DEBUG_USER_ERROR             = 1U << 0,
 	BINDER_DEBUG_FAILED_TRANSACTION     = 1U << 1,
@@ -234,7 +242,7 @@ static struct binder_transaction_log_entry *binder_transaction_log_add(
 struct binder_work {
 	struct list_head entry;
 
-	enum {
+	enum binder_work_type {
 		BINDER_WORK_TRANSACTION = 1,
 		BINDER_WORK_TRANSACTION_COMPLETE,
 		BINDER_WORK_RETURN_ERROR,
@@ -889,27 +897,6 @@ static struct binder_work *binder_dequeue_work_head_ilocked(
 	w = list_first_entry_or_null(list, struct binder_work, entry);
 	if (w)
 		list_del_init(&w->entry);
-	return w;
-}
-
-/**
- * binder_dequeue_work_head() - Dequeues the item at head of list
- * @proc:         binder_proc associated with list
- * @list:         list to dequeue head
- *
- * Removes the head of the list if there are items on the list
- *
- * Return: pointer dequeued binder_work, NULL if list was empty
- */
-static struct binder_work *binder_dequeue_work_head(
-					struct binder_proc *proc,
-					struct list_head *list)
-{
-	struct binder_work *w;
-
-	binder_inner_proc_lock(proc);
-	w = binder_dequeue_work_head_ilocked(list);
-	binder_inner_proc_unlock(proc);
 	return w;
 }
 
@@ -1947,6 +1934,9 @@ static int binder_inc_ref_for_node(struct binder_proc *proc,
 	struct binder_ref *new_ref = NULL;
 	int ret = 0;
 
+	if (proc->context == NULL)
+		return -EINVAL;
+
 	binder_proc_lock(proc);
 	ref = binder_get_ref_for_node_olocked(proc, node, NULL);
 	if (!ref) {
@@ -2853,7 +2843,15 @@ static bool binder_proc_transaction(struct binder_transaction *t,
 	struct binder_priority node_prio;
 	bool oneway = !!(t->flags & TF_ONE_WAY);
 	bool pending_async = false;
+/* ZTE_ADD FOR CPUFREEZER begin */
+#if true == ZTE_FEATURE_CGROUP_FREEZER_V2
+	bool freeze_state = false;
+	size_t free_async_space = 0;
 
+	if (oneway)
+		free_async_space = binder_alloc_get_free_async_space(&proc->alloc);
+#endif
+/* ZTE_ADD FOR CPUFREEZER end */
 	BUG_ON(!node);
 	binder_node_lock(node);
 	node_prio.prio = node->min_priority;
@@ -2883,10 +2881,48 @@ static bool binder_proc_transaction(struct binder_transaction *t,
 		binder_transaction_priority(thread->task, t, node_prio,
 					    node->inherit_rt);
 		binder_enqueue_thread_work_ilocked(thread, &t->work);
+/* ZTE_ADD FOR CPUFREEZER begin */
+#if true == ZTE_FEATURE_CGROUP_FREEZER_V2
+		if (!oneway) {
+			acquire_freezer_lock();
+			thread->task->flags |= PF_BINDER_NOFREEZE;
+			thread->task->flags |= PF_NOFREEZE;
+			release_freezer_lock();
+			freeze_state = cgroup_needunfreeze_task(thread->task);
+			if (freeze_state)
+				cgroup_binder_unfreeze(thread->task);
+		}
+#endif
+/* ZTE_ADD FOR CPUFREEZER end */
 	} else if (!pending_async) {
 		binder_enqueue_work_ilocked(&t->work, &proc->todo);
+/* ZTE_ADD FOR CPUFREEZER begin */
+#if true == ZTE_FEATURE_CGROUP_FREEZER_V2
+		if (!oneway) {
+			acquire_freezer_lock();
+			proc->tsk->flags |= PF_BINDER_NOFREEZE;
+			proc->tsk->flags |= PF_NOFREEZE;
+			release_freezer_lock();
+			freeze_state = cgroup_needunfreeze_task(proc->tsk);
+			if (freeze_state)
+				cgroup_binder_unfreeze(proc->tsk);
+		}
+#endif
+/* ZTE_ADD FOR CPUFREEZER end */
 	} else {
 		binder_enqueue_work_ilocked(&t->work, &node->async_todo);
+/* ZTE_ADD FOR CPUFREEZER begin */
+#if true == ZTE_FEATURE_CGROUP_FREEZER_V2
+		if (free_async_space <= SZ_1K * 10) {
+			freeze_state = cgroup_needunfreeze_task(proc->tsk);
+			if (freeze_state) {
+				pr_info("unfreeze async:free async space %zd\n, target_pid = %d",
+					free_async_space, proc->pid);
+				cgroup_binder_unfreeze(proc->tsk);
+			}
+	    }
+#endif
+/* ZTE_ADD FOR CPUFREEZER end */
 	}
 
 	if (!pending_async)
@@ -3151,7 +3187,7 @@ static void binder_transaction(struct binder_proc *proc,
 
 	t->debug_id = t_debug_id;
 
-	if (reply)
+	if (reply) {
 		binder_debug(BINDER_DEBUG_TRANSACTION,
 			     "%d:%d BC_REPLY %d -> %d:%d, data %016llx-%016llx size %lld-%lld-%lld\n",
 			     proc->pid, thread->pid, t->debug_id,
@@ -3160,6 +3196,15 @@ static void binder_transaction(struct binder_proc *proc,
 			     (u64)tr->data.ptr.offsets,
 			     (u64)tr->data_size, (u64)tr->offsets_size,
 			     (u64)extra_buffers_size);
+/* ZTE_ADD FOR CPUFREEZER begin */
+#if true == ZTE_FEATURE_CGROUP_FREEZER_V2
+		if (thread->task->flags & PF_BINDER_NOFREEZE) {
+			thread->task->flags &= ~PF_NOFREEZE;
+			thread->task->flags &= ~PF_BINDER_NOFREEZE;
+		}
+#endif
+/* ZTE_ADD FOR CPUFREEZER end */
+	}
 	else
 		binder_debug(BINDER_DEBUG_TRANSACTION,
 			     "%d:%d BC_TRANSACTION %d -> %d - node %d, data %016llx-%016llx size %lld-%lld-%lld\n",
@@ -4529,13 +4574,17 @@ static void binder_release_work(struct binder_proc *proc,
 				struct list_head *list)
 {
 	struct binder_work *w;
+	enum binder_work_type wtype;
 
 	while (1) {
-		w = binder_dequeue_work_head(proc, list);
+		binder_inner_proc_lock(proc);
+		w = binder_dequeue_work_head_ilocked(list);
+		wtype = w ? w->type : 0;
+		binder_inner_proc_unlock(proc);
 		if (!w)
 			return;
 
-		switch (w->type) {
+		switch (wtype) {
 		case BINDER_WORK_TRANSACTION: {
 			struct binder_transaction *t;
 
@@ -4569,9 +4618,11 @@ static void binder_release_work(struct binder_proc *proc,
 			kfree(death);
 			binder_stats_deleted(BINDER_STAT_DEATH);
 		} break;
+		case BINDER_WORK_NODE:
+			break;
 		default:
 			pr_err("unexpected work type, %d, not freed\n",
-			       w->type);
+			       wtype);
 			break;
 		}
 	}

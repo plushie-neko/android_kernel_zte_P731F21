@@ -80,6 +80,14 @@ config MMC_TEST
 	  This driver is only of interest to those developing or
 	  testing a host driver. Most people should say N here.
 
+config MMC_FFU_FUNCTION
+	tristate "mmc ffu function"
+	default y
+	help
+	  say y here to enable the mmc ffu funciton support.
+	  this provides enbale mmc function, which you can use to
+	  emmc field firmware update.
+	  should say y or m here.
 config MMC_EMBEDDED_SDIO
 	boolean "MMC embedded SDIO device support"
 	help

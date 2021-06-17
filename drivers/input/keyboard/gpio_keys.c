@@ -30,6 +30,9 @@
 #include <linux/of.h>
 #include <linux/of_irq.h>
 #include <linux/spinlock.h>
+/*zte add: reboot after powerkey pressed for 3s in cali mode start*/
+#include <linux/reboot.h>
+/*zte add: reboot after powerkey pressed for 3s in cali mode end*/
 
 struct gpio_button_data {
 	const struct gpio_keys_button *button;
@@ -49,6 +52,10 @@ struct gpio_button_data {
 	bool disabled;
 	bool key_pressed;
 	bool suspended;
+	/*zte add: reboot after powerkey pressed for 3s in cali mode start*/
+	struct timer_list cali_powerkey_timer;
+	struct work_struct powerkey_reboot_work;
+	/*zte add: reboot after powerkey pressed for 3s in cali mode end*/
 };
 
 struct gpio_keys_drvdata {
@@ -357,6 +364,38 @@ static const struct attribute_group gpio_keys_attr_group = {
 	.attrs = gpio_keys_attrs,
 };
 
+/*zte add: reboot after powerkey pressed for 3s in cali mode start*/
+static bool zte_cali_mode = false;
+static int cali_mode_check(char *str)
+{
+	if (str != NULL && !strncmp(str, "cali", strlen("cali")))
+		zte_cali_mode = true;
+	else
+		zte_cali_mode = false;
+	return 0;
+}
+__setup("androidboot.mode=", cali_mode_check);
+
+static void powerkey_reboot_work_func(struct work_struct *work)
+{
+	struct gpio_button_data *bdata =
+		container_of(work, struct gpio_button_data, powerkey_reboot_work);
+
+	dev_info(bdata->input->dev.parent, "zte powerkey long pressed,reboot!\n");
+	if (zte_cali_mode == true)
+		kernel_restart("LONGPRESS");
+	else
+		kernel_restart("panic");
+}
+
+static void cali_powerkey_timer_func(unsigned long _data)
+{
+	struct gpio_button_data *bdata = (struct gpio_button_data *)_data;
+
+	schedule_work(&bdata->powerkey_reboot_work);
+}
+/*zte add: reboot after powerkey pressed for 3s in cali mode end*/
+
 static void gpio_keys_gpio_report_event(struct gpio_button_data *bdata)
 {
 	const struct gpio_keys_button *button = bdata->button;
@@ -370,6 +409,29 @@ static void gpio_keys_gpio_report_event(struct gpio_button_data *bdata)
 			"failed to get gpio state: %d\n", state);
 		return;
 	}
+	/*zte add: reboot after powerkey pressed for 3s in cali mode start*/
+	if (button->code == 116) {
+		if (state == 1) {
+			dev_info(input->dev.parent, "zte powerkey pressed!\n");
+			if (zte_cali_mode == true)
+				mod_timer(&bdata->cali_powerkey_timer, jiffies + 3 * HZ);
+			else {
+				#ifdef CONFIG_ZTE_SW_LONG_PRESS_REBOOT
+				mod_timer(&bdata->cali_powerkey_timer, jiffies + 9 * HZ);
+				#endif
+			}
+		} else if (state == 0) {
+			dev_info(input->dev.parent, "zte powerkey released!\n");
+			if (zte_cali_mode == true)
+				del_timer(&bdata->cali_powerkey_timer);
+			else {
+				#ifdef CONFIG_ZTE_SW_LONG_PRESS_REBOOT
+				del_timer(&bdata->cali_powerkey_timer);
+				#endif
+			}
+		}
+	}
+	/*zte add: reboot after powerkey pressed for 3s in cali mode end*/
 
 	if (type == EV_ABS) {
 		if (state)
@@ -564,6 +626,11 @@ static int gpio_keys_setup_key(struct platform_device *pdev,
 		}
 
 		INIT_DELAYED_WORK(&bdata->work, gpio_keys_gpio_work_func);
+		/*zte add: reboot after powerkey pressed for 3s in cali mode start*/
+		INIT_WORK(&bdata->powerkey_reboot_work, powerkey_reboot_work_func);
+		setup_timer(&bdata->cali_powerkey_timer,
+			    cali_powerkey_timer_func, (unsigned long)bdata);
+		/*zte add: reboot after powerkey pressed for 3s in cali mode end*/
 
 		isr = gpio_keys_gpio_isr;
 		irqflags = IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING;

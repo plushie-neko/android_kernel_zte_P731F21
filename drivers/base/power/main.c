@@ -976,10 +976,19 @@ void dpm_resume(pm_message_t state)
 		get_device(dev);
 		if (!is_async(dev)) {
 			int error;
+			/*zte_pm +++*/
+			unsigned long jif = 0;
 
 			mutex_unlock(&dpm_list_mtx);
 
+			jif = jiffies + 1;
+
 			error = device_resume(dev, state, false);
+			if (time_after_eq(jiffies, jif)) {
+				pr_info("PM: devices of %s exit device_resume() %lu ms\n",
+					dev_name(dev), (jiffies + 1 - jif) * 1000 / HZ);
+			}
+			/*zte_pm ---*/
 			if (error) {
 				suspend_stats.failed_resume++;
 				dpm_save_failed_step(SUSPEND_RESUME);

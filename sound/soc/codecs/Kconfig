@@ -1177,4 +1177,9 @@ config SND_SOC_TPA6130A2
 	tristate "Texas Instruments TPA6130A2 headphone amplifier"
 	depends on I2C
 
+#zte add begin
+source "sound/soc/codecs/aw87359/Kconfig"
+source "sound/soc/codecs/aw88195/Kconfig"
+source "sound/soc/codecs/aw881xx/Kconfig"
+#zte add  end
 endmenu

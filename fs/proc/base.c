@@ -102,6 +102,14 @@
 #include "fd.h"
 
 #include "../../lib/kstrtox.h"
+#ifdef CONFIG_PROTECT_LRU
+#include <linux/protect_lru.h>
+#endif
+
+#ifdef CONFIG_UID_PAGELIST
+#include <linux/hotness.h>
+#include <linux/rmap.h>
+#endif
 
 /* NOTE:
  *	Implementing inode permission operations in /proc is almost
@@ -249,8 +257,10 @@ static ssize_t proc_pid_cmdline_read(struct file *file, char __user *buf,
 	env_end = mm->env_end;
 	up_read(&mm->mmap_sem);
 
-	BUG_ON(arg_start > arg_end);
-	BUG_ON(env_start > env_end);
+	if ((arg_start > arg_end) || (env_start > env_end)) {
+		rv = 0;
+		goto out_free_page;
+	}
 
 	len1 = arg_end - arg_start;
 	len2 = env_end - env_start;
@@ -485,6 +495,34 @@ static int proc_pid_schedstat(struct seq_file *m, struct pid_namespace *ns,
 		   (unsigned long long)task->se.sum_exec_runtime,
 		   (unsigned long long)task->sched_info.run_delay,
 		   task->sched_info.pcount);
+
+	return 0;
+}
+
+static int proc_pid_schedinfo(struct seq_file *m, struct pid_namespace *ns,
+			      struct pid *pid, struct task_struct *task)
+{
+	if (unlikely(!sched_info_on()))
+		seq_puts(m, "0 0 0\n");
+	else {
+		struct task_struct *t;
+		u64 total = 0;
+		u64 s_total = 0, b_total = 0;
+
+		rcu_read_lock();
+		for_each_thread(task, t) {
+			total += t->se.sum_exec_runtime;
+			s_total += t->se.s_sum_exec_runtime;
+			b_total += t->se.b_sum_exec_runtime;
+		}
+		rcu_read_unlock();
+		seq_printf(m, "%llu %llu %llu %llu %llu\n",
+			   (unsigned long long)task->se.s_sum_exec_runtime,
+			   (unsigned long long)task->se.b_sum_exec_runtime,
+			   (unsigned long long)s_total,
+			   (unsigned long long)b_total,
+			   (unsigned long long)total);
+	}
 
 	return 0;
 }
@@ -2440,6 +2478,107 @@ static const struct file_operations proc_pid_set_timerslack_ns_operations = {
 	.release	= single_release,
 };
 
+#ifdef CONFIG_UID_PAGELIST
+static ssize_t hotness_read(struct file *file, char __user *buf,
+				size_t count, loff_t *ppos)
+{
+	struct task_struct *task = get_proc_task(file_inode(file));
+	char buffer[PROC_NUMBUF];
+	size_t len;
+	int task_hotness;
+
+	if (!task)
+		return -ESRCH;
+
+	task_hotness = task->hotness;
+
+	put_task_struct(task);
+
+	len = snprintf(buffer, sizeof(buffer), "%d\n", task_hotness);
+	return simple_read_from_buffer(buf, count, ppos, buffer, len);
+}
+static struct cgroup_subsys_state *
+task_get_css_noretry(struct task_struct *task, int subsys_id)
+{
+	struct cgroup_subsys_state *css;
+
+	rcu_read_lock();
+	css = task_css(task, subsys_id);
+
+	if (unlikely(!css_tryget_online(css))) {
+		rcu_read_unlock();
+		return NULL;
+	}
+	rcu_read_unlock();
+	return css;
+}
+static ssize_t hotness_write(struct file *file, const char __user *buf,
+				size_t count, loff_t *ppos)
+{
+	struct task_struct *task;
+	char buffer[PROC_NUMBUF];
+	int task_hotness;
+	int err;
+	uid_t uid;
+
+	memset(buffer, 0, sizeof(buffer));
+
+	if (count > sizeof(buffer) - 1)
+		count = sizeof(buffer) - 1;
+	if (copy_from_user(buffer, buf, count)) {
+		err = -EFAULT;
+		goto out;
+	}
+
+	err = kstrtoint(strstrip(buffer), 0, &task_hotness);
+	if (err)
+		goto out;
+
+	task = get_proc_task(file_inode(file));
+	if (!task) {
+		err = -ESRCH;
+		goto out;
+	}
+
+	task->hotness = task_hotness;
+	uid = __task_cred(task)->user->uid.val;
+
+	if (!task_hotness) {
+		struct cgroup_subsys_state *pos;
+		struct css_task_iter it;
+		struct task_struct *tsk;
+		struct cgroup_subsys_state *parent;
+		struct cgroup_subsys_state *css;
+
+		css = task_get_css_noretry(task, cpuacct_cgrp_id);
+		if (css) {
+			parent = css->parent;
+			rcu_read_lock();
+			css_for_each_child(pos, parent) {
+				css_task_iter_start(&pos->cgroup->self, 0, &it);
+				while ((tsk = css_task_iter_next(&it)))
+					tsk->hotness = 0;
+				css_task_iter_end(&it);
+			}
+			rcu_read_unlock();
+		}
+		reclaim_pages_from_uid_list(uid);
+		delete_uid_hotness_node(uid);
+	} else {
+		insert_uid_hotness_node(task_hotness, uid);
+	}
+
+	put_task_struct(task);
+
+out:
+	return err < 0 ? err : count;
+}
+
+static const struct file_operations proc_hotness_operations = {
+	.read		= hotness_read,
+	.write		= hotness_write,
+};
+#endif
 static int proc_pident_instantiate(struct inode *dir,
 	struct dentry *dentry, struct task_struct *task, const void *ptr)
 {
@@ -2973,6 +3112,9 @@ static const struct pid_entry tgid_base_stuff[] = {
 	REG("mounts",     S_IRUGO, proc_mounts_operations),
 	REG("mountinfo",  S_IRUGO, proc_mountinfo_operations),
 	REG("mountstats", S_IRUSR, proc_mountstats_operations),
+#ifdef CONFIG_PROCESS_RECLAIM
+	REG("reclaim", S_IRUGO|S_IWUGO, proc_reclaim_operations),
+#endif
 #ifdef CONFIG_PROC_PAGE_MONITOR
 	REG("clear_refs", S_IWUSR, proc_clear_refs_operations),
 	REG("smaps",      S_IRUGO, proc_pid_smaps_operations),
@@ -2990,6 +3132,7 @@ static const struct pid_entry tgid_base_stuff[] = {
 #endif
 #ifdef CONFIG_SCHED_INFO
 	ONE("schedstat",  S_IRUGO, proc_pid_schedstat),
+	ONE("schedinfo",  0444, proc_pid_schedinfo),
 #endif
 #ifdef CONFIG_LATENCYTOP
 	REG("latency",  S_IRUGO, proc_lstats_operations),
@@ -3030,11 +3173,17 @@ static const struct pid_entry tgid_base_stuff[] = {
 	REG("timers",	  S_IRUGO, proc_timers_operations),
 #endif
 	REG("timerslack_ns", S_IRUGO|S_IWUGO, proc_pid_set_timerslack_ns_operations),
+#ifdef CONFIG_UID_PAGELIST
+	REG("hotness", 0666, proc_hotness_operations),
+#endif
 #ifdef CONFIG_LIVEPATCH
 	ONE("patch_state",  S_IRUSR, proc_pid_patch_state),
 #endif
 #ifdef CONFIG_CPU_FREQ_TIMES
 	ONE("time_in_state", 0444, proc_time_in_state_show),
+#endif
+#ifdef CONFIG_PROTECT_LRU
+	REG("protect_level", 0666, proc_protect_level_operations),
 #endif
 };
 
@@ -3396,6 +3545,7 @@ static const struct pid_entry tid_base_stuff[] = {
 #endif
 #ifdef CONFIG_SCHED_INFO
 	ONE("schedstat", S_IRUGO, proc_pid_schedstat),
+	ONE("schedinfo", 0444, proc_pid_schedinfo),
 #endif
 #ifdef CONFIG_LATENCYTOP
 	REG("latency",  S_IRUGO, proc_lstats_operations),
@@ -3434,6 +3584,9 @@ static const struct pid_entry tid_base_stuff[] = {
 #endif
 #ifdef CONFIG_CPU_FREQ_TIMES
 	ONE("time_in_state", 0444, proc_time_in_state_show),
+#endif
+#ifdef CONFIG_PROTECT_LRU
+	REG("protect_level", 0666, proc_protect_level_operations),
 #endif
 };
 

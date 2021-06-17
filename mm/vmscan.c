@@ -62,6 +62,15 @@
 #define CREATE_TRACE_POINTS
 #include <trace/events/vmscan.h>
 
+#include <linux/protect_lru.h>
+#define CREATE_TRACE_POINTS
+#include <trace/events/plru.h>
+
+#ifdef CONFIG_UID_PAGELIST
+int sysctl_uid_pagelist_switch;
+unsigned long inactive_nr, active_nr;
+unsigned long priority_nr[3];
+#endif
 struct scan_control {
 	/* How many pages shrink_list() should reclaim */
 	unsigned long nr_to_reclaim;
@@ -117,6 +126,13 @@ struct scan_control {
 
 	/* Number of pages freed so far during a call to shrink_zones() */
 	unsigned long nr_reclaimed;
+
+	/*
+	 * Reclaim pages from a vma. If the page is shared by other tasks
+	 * it is zapped from a vma without reclaim so it ends up remaining
+	 * on memory until last task zap it.
+	 */
+	struct vm_area_struct *target_vma;
 };
 
 #ifdef ARCH_HAS_PREFETCH
@@ -151,6 +167,15 @@ struct scan_control {
  * From 0 .. 100.  Higher means more swappy.
  */
 int vm_swappiness = 60;
+
+#ifdef CONFIG_DIRECT_SWAPPINESS
+/*
+ * Direct reclaim swappiness, exptct 0 - 60. Higher means more
+ * swappy and slower.
+ */
+int direct_vm_swappiness = 60;
+#endif
+
 /*
  * The total number of pages which are beyond the high watermark within all
  * zones.
@@ -160,6 +185,204 @@ unsigned long vm_total_pages;
 static LIST_HEAD(shrinker_list);
 static DECLARE_RWSEM(shrinker_rwsem);
 
+#ifdef CONFIG_UID_PAGELIST
+static LIST_HEAD(uid_hotness_list);
+static DEFINE_RWLOCK(hotness_list_lock);
+
+struct uid_hotness_node {
+	unsigned int hotness;
+	uid_t uid;
+	struct list_head list;
+};
+
+static unsigned int find_node_uid_prio(struct uid_hotness_node **node,
+		struct list_head **hotness_pos,
+		uid_t uid,
+		unsigned int hotness)
+{
+	struct uid_hotness_node *node_p;
+	unsigned int ret_hotness = 0;
+
+	read_lock(&hotness_list_lock);
+	list_for_each_entry(node_p, &uid_hotness_list, list) {
+
+		if (*node && *hotness_pos)
+			break;
+
+		if (node_p->uid == uid) {
+			*node = node_p;
+			ret_hotness = node_p->hotness;
+		}
+		if ((!(*hotness_pos)) &&
+			(node_p->hotness > hotness))
+			*hotness_pos = &node_p->list;
+	}
+
+	if (!(*hotness_pos))
+		*hotness_pos = &uid_hotness_list;
+
+	read_unlock(&hotness_list_lock);
+
+	return ret_hotness;
+}
+
+void insert_uid_hotness_node(unsigned int new_hotness, uid_t uid)
+{
+	struct uid_hotness_node *node = NULL;
+	struct list_head *insert_pos = NULL;
+	unsigned int old_hotness;
+
+	old_hotness = find_node_uid_prio(&node, &insert_pos, uid, new_hotness);
+
+	if (node) {
+		if (old_hotness == new_hotness)
+			return;
+
+		write_lock(&hotness_list_lock);
+
+		if (&node->list == insert_pos) {
+			node->hotness = new_hotness;
+			goto unlock;
+		}
+		list_del(&node->list);
+	} else {
+		node = (struct uid_hotness_node *)
+			kmalloc(sizeof(struct uid_hotness_node), GFP_KERNEL);
+		if (!node) {
+			pr_err("no memory to insert hotness_node!\n");
+			return;
+		}
+		node->uid = uid;
+		write_lock(&hotness_list_lock);
+	}
+
+	node->hotness = new_hotness;
+	list_add_tail(&node->list, insert_pos);
+unlock:
+	write_unlock(&hotness_list_lock);
+}
+EXPORT_SYMBOL(insert_uid_hotness_node);
+
+void delete_uid_hotness_node(uid_t uid)
+{
+	struct uid_hotness_node *node_p;
+	int found = 0;
+
+	read_lock(&hotness_list_lock);
+	list_for_each_entry(node_p, &uid_hotness_list, list)
+		if (node_p->uid == uid) {
+			found = 1;
+			break;
+		}
+	read_unlock(&hotness_list_lock);
+
+	if (found) {
+		write_lock(&hotness_list_lock);
+		list_del(&node_p->list);
+		write_unlock(&hotness_list_lock);
+		kfree(node_p);
+	}
+}
+EXPORT_SYMBOL(delete_uid_hotness_node);
+
+void print_uid_hotness_list(struct seq_file *m)
+{
+	struct uid_hotness_node *node_p;
+
+	read_lock(&hotness_list_lock);
+	list_for_each_entry(node_p, &uid_hotness_list, list)
+		seq_printf(m, "%d(%d)\t", node_p->uid, node_p->hotness);
+	read_unlock(&hotness_list_lock);
+
+	seq_putc(m, '\n');
+}
+EXPORT_SYMBOL(print_uid_hotness_list);
+
+#define UID_HASH_ORDER 5
+#define uid_hashfn(nr)	hash_long((unsigned long)nr, UID_HASH_ORDER)
+
+struct uid_node **alloc_uid_hash_table(void)
+{
+	struct uid_node **hash_table;
+	int size = (1 << UID_HASH_ORDER) * sizeof(struct uid_node *);
+
+	if (size <= PAGE_SIZE)
+		hash_table = kzalloc(size, GFP_ATOMIC);
+	else
+		hash_table = (struct uid_node **)__get_free_pages(
+				GFP_ATOMIC | __GFP_ZERO, get_order(size));
+	if (!hash_table)
+		return NULL;
+	return hash_table;
+}
+
+struct uid_node *alloc_uid_node(uid_t uid)
+{
+	struct uid_node *uid_nd;
+
+	uid_nd = kzalloc(sizeof(struct uid_node), GFP_ATOMIC);
+	if (!uid_nd)
+		return NULL;
+	uid_nd->uid = uid;
+	uid_nd->next = NULL;
+	INIT_LIST_HEAD(&uid_nd->page_cache_list);
+	return uid_nd;
+}
+
+struct uid_node *insert_uid_node(struct uid_node **hash_table, uid_t uid)
+{
+	struct uid_node *puid;
+	unsigned int index, sise = 1 << UID_HASH_ORDER;
+
+	index = uid_hashfn((unsigned long)uid);
+	if (index >= sise)
+		return NULL;
+	puid = alloc_uid_node(uid);
+
+	if (!puid)
+		return NULL;
+
+	rcu_assign_pointer(puid->next, hash_table[index]);
+	rcu_assign_pointer(hash_table[index], puid);
+	return puid;
+}
+
+struct uid_node *find_uid_node(uid_t uid, struct lruvec *lruvec)
+{
+	struct uid_node *uid_nd, *ret = NULL;
+	unsigned int index;
+
+	index = uid_hashfn((unsigned int)uid);
+
+	if (lruvec->uid_hash == NULL)
+		return NULL;
+	if (index >= (1 << UID_HASH_ORDER))
+		return NULL;
+	for (uid_nd = rcu_dereference(lruvec->uid_hash[index]);
+		uid_nd != NULL; uid_nd = rcu_dereference(uid_nd->next)) {
+		if (uid_nd->uid == uid) {
+			ret = uid_nd;
+			break;
+		}
+	}
+	return ret;
+}
+
+void free_hash_table(struct lruvec *lruvec)
+{
+	int i, table_num;
+	struct uid_node *puid, **np;
+
+	table_num = 1 << UID_HASH_ORDER;
+	for (i = 0; i < table_num; i++) {
+		np = &lruvec->uid_hash[i];
+		while ((puid = rcu_dereference(*np)) != NULL) {
+			rcu_assign_pointer(*np, rcu_dereference(puid->next));
+			kfree_rcu(puid, rcu);
+		}
+	}
+}
+#endif
 #ifdef CONFIG_MEMCG
 static bool global_reclaim(struct scan_control *sc)
 {
@@ -985,6 +1208,9 @@ static unsigned long shrink_page_list(struct list_head *page_list,
 	unsigned nr_immediate = 0;
 	unsigned nr_ref_keep = 0;
 	unsigned nr_unmap_fail = 0;
+#ifdef CONFIG_PROTECT_LRU
+	int ppgactivate = 0;
+#endif
 
 	cond_resched();
 
@@ -992,7 +1218,7 @@ static unsigned long shrink_page_list(struct list_head *page_list,
 		struct address_space *mapping;
 		struct page *page;
 		int may_enter_fs;
-		enum page_references references = PAGEREF_RECLAIM_CLEAN;
+		enum page_references references = PAGEREF_RECLAIM;
 		bool dirty, writeback;
 
 		cond_resched();
@@ -1004,6 +1230,8 @@ static unsigned long shrink_page_list(struct list_head *page_list,
 			goto keep;
 
 		VM_BUG_ON_PAGE(PageActive(page), page);
+		if (pgdat)
+			VM_BUG_ON_PAGE(page_pgdat(page) != pgdat, page);
 
 		sc->nr_scanned++;
 
@@ -1092,7 +1320,7 @@ static unsigned long shrink_page_list(struct list_head *page_list,
 			/* Case 1 above */
 			if (current_is_kswapd() &&
 			    PageReclaim(page) &&
-			    test_bit(PGDAT_WRITEBACK, &pgdat->flags)) {
+			    (pgdat && test_bit(PGDAT_WRITEBACK, &pgdat->flags))) {
 				nr_immediate++;
 				goto activate_locked;
 
@@ -1195,7 +1423,7 @@ static unsigned long shrink_page_list(struct list_head *page_list,
 
 			if (unlikely(PageTransHuge(page)))
 				flags |= TTU_SPLIT_HUGE_PMD;
-			if (!try_to_unmap(page, flags)) {
+			if (!try_to_unmap(page, flags, sc->target_vma)) {
 				nr_unmap_fail++;
 				goto activate_locked;
 			}
@@ -1214,7 +1442,8 @@ static unsigned long shrink_page_list(struct list_head *page_list,
 			 */
 			if (page_is_file_cache(page) &&
 			    (!current_is_kswapd() || !PageReclaim(page) ||
-			     !test_bit(PGDAT_DIRTY, &pgdat->flags))) {
+			    (pgdat &&
+			     !test_bit(PGDAT_DIRTY, &pgdat->flags)))) {
 				/*
 				 * Immediately reclaim when written back.
 				 * Similar in principal to deactivate_page()
@@ -1340,6 +1569,19 @@ free_it:
 			(*get_compound_page_dtor(page))(page);
 		} else
 			list_add(&page->lru, &free_pages);
+
+#ifdef CONFIG_PROTECT_LRU
+		if (PageProtect(page))
+			trace_plru_page_free(_RET_IP_, page, 1,
+					     get_page_protect_num(page));
+#endif
+		/*
+		 * If pagelist are from multiple zones, we should decrease
+		 * NR_ISOLATED_ANON + x on freed pages in here.
+		 */
+		if (!pgdat)
+			dec_node_page_state(page, NR_ISOLATED_ANON +
+					page_is_file_cache(page));
 		continue;
 
 activate_locked:
@@ -1351,6 +1593,13 @@ activate_locked:
 		if (!PageMlocked(page)) {
 			SetPageActive(page);
 			pgactivate++;
+#ifdef CONFIG_PROTECT_LRU
+			if (PageProtect(page)) {
+				ppgactivate++;
+				trace_plru_page_activate(_RET_IP_, page,
+						get_page_protect_num(page));
+			}
+#endif
 			count_memcg_page_event(page, PGACTIVATE);
 		}
 keep_locked:
@@ -1366,6 +1615,9 @@ keep:
 
 	list_splice(&ret_pages, page_list);
 	count_vm_events(PGACTIVATE, pgactivate);
+#ifdef CONFIG_PROTECT_LRU
+	count_vm_events(PPGACTIVATE, ppgactivate);
+#endif
 
 	if (stat) {
 		stat->nr_dirty = nr_dirty;
@@ -1380,6 +1632,109 @@ keep:
 	return nr_reclaimed;
 }
 
+#ifdef CONFIG_UID_PAGELIST
+static unsigned long isolate_uid_lru_pages(struct page *page)
+{
+	int ret = -EBUSY;
+
+	WARN_RATELIMIT(PageTail(page), "trying to isolate tail page");
+
+	if (PageLRU(page)) {
+		struct zone *zone = page_zone(page);
+		struct lruvec *lruvec;
+		int lru = page_lru(page);
+
+		if (unlikely(!get_page_unless_zero(page)))
+			return ret;
+
+		if (PageUnevictable(page))
+			return ret;
+
+		lruvec = mem_cgroup_page_lruvec(page, zone->zone_pgdat);
+		ClearPageLRU(page);
+		del_page_from_lru_list(page, lruvec, lru,
+			PageUIDLRU(page) ? true:false);
+		ret = 0;
+	}
+
+	return ret;
+}
+
+unsigned long reclaim_pages_from_uid_list(uid_t uid)
+{
+	LIST_HEAD(page_list);
+	LIST_HEAD(putback_page_list);
+	struct pglist_data *pgdat;
+	struct uid_node *node;
+	struct lruvec *lruvec;
+	unsigned long node_size = 0;
+	struct mem_cgroup *memcg;
+	struct scan_control sc = {
+		.gfp_mask = GFP_KERNEL,
+		.priority = DEF_PRIORITY,
+		.may_writepage = 1,
+		.may_unmap = 1,
+		.may_swap = 1,
+	};
+
+	unsigned long nr_reclaimed = 0, nr_isolate = 0, nr_isolate_failed = 0;
+	struct page *page;
+
+	for_each_online_pgdat(pgdat) {
+		memcg = mem_cgroup_iter(NULL, NULL, NULL);
+		do {
+			lruvec = mem_cgroup_lruvec(pgdat, memcg);
+			if (!lruvec)
+				goto next;
+			spin_lock_irq(&pgdat->lru_lock);
+			node = find_uid_node(uid, lruvec);
+			if (!node) {
+				spin_unlock_irq(&pgdat->lru_lock);
+				goto next;
+			}
+
+			while (!list_empty(&node->page_cache_list)) {
+				page = lru_to_page(&node->page_cache_list);
+				VM_BUG_ON_PAGE(!PageUIDLRU(page), page);
+
+				if (isolate_uid_lru_pages(page)) {
+					list_move(&page->lru,
+						&putback_page_list);
+					nr_isolate_failed++;
+					continue;
+				}
+
+				ClearPageActive(page);
+				list_add(&page->lru, &page_list);
+				nr_isolate++;
+			}
+
+			list_splice_init(&putback_page_list,
+					&node->page_cache_list);
+			spin_unlock_irq(&pgdat->lru_lock);
+
+			nr_reclaimed = shrink_page_list(&page_list, NULL, &sc,
+					TTU_IGNORE_ACCESS, NULL, true);
+
+			pr_err("%s: reclaimed:%lu isolate:%lu isolate_failed:%lu ",
+				__func__, nr_reclaimed,
+				nr_isolate, nr_isolate_failed);
+
+			node_size = 0;
+			while (!list_empty(&page_list)) {
+				page = lru_to_page(&page_list);
+				list_del(&page->lru);
+				node_size++;
+				putback_lru_page(page);
+				pr_err("%s: putback:%lu\n", __func__, node_size);
+			}
+next:
+			memcg = mem_cgroup_iter(NULL, memcg, NULL);
+		} while (memcg);
+	}
+	return nr_reclaimed;
+}
+#endif
 unsigned long reclaim_clean_pages_from_list(struct zone *zone,
 					    struct list_head *page_list)
 {
@@ -1387,6 +1742,8 @@ unsigned long reclaim_clean_pages_from_list(struct zone *zone,
 		.gfp_mask = GFP_KERNEL,
 		.priority = DEF_PRIORITY,
 		.may_unmap = 1,
+		/* Doesn't allow to write out dirty page */
+		.may_writepage = 0,
 	};
 	unsigned long ret;
 	struct page *page, *next;
@@ -1406,6 +1763,40 @@ unsigned long reclaim_clean_pages_from_list(struct zone *zone,
 	mod_node_page_state(zone->zone_pgdat, NR_ISOLATED_FILE, -ret);
 	return ret;
 }
+
+#ifdef CONFIG_PROCESS_RECLAIM
+unsigned long reclaim_pages_from_list(struct list_head *page_list,
+					struct vm_area_struct *vma)
+{
+	struct scan_control sc = {
+		.gfp_mask = GFP_KERNEL,
+		.priority = DEF_PRIORITY,
+		.may_writepage = 1,
+		.may_unmap = 1,
+		.may_swap = 1,
+		.target_vma = vma,
+	};
+
+	unsigned long nr_reclaimed;
+	struct page *page;
+
+	list_for_each_entry(page, page_list, lru)
+		ClearPageActive(page);
+
+	nr_reclaimed = shrink_page_list(page_list, NULL, &sc,
+			TTU_IGNORE_ACCESS, NULL, true);
+
+	while (!list_empty(page_list)) {
+		page = lru_to_page(page_list);
+		list_del(&page->lru);
+		dec_node_page_state(page, NR_ISOLATED_ANON +
+				page_is_file_cache(page));
+		putback_lru_page(page);
+	}
+
+	return nr_reclaimed;
+}
+#endif
 
 /*
  * Attempt to remove the specified page from its LRU.  Only take this page
@@ -1472,6 +1863,10 @@ int __isolate_lru_page(struct page *page, isolate_mode_t mode)
 		return ret;
 
 	if (likely(get_page_unless_zero(page))) {
+		struct lruvec *lruvec;
+
+		lruvec = mem_cgroup_page_lruvec(page, page_pgdat(page));
+		del_page_from_protect_lru_list(page, lruvec);
 		/*
 		 * Be careful not to clear PageLRU until after we're
 		 * sure the page is not being freed elsewhere -- the
@@ -1497,8 +1892,11 @@ static __always_inline void update_lru_sizes(struct lruvec *lruvec,
 	for (zid = 0; zid < MAX_NR_ZONES; zid++) {
 		if (!nr_zone_taken[zid])
 			continue;
-
+#ifdef CONFIG_UID_PAGELIST
+		__update_lru_size(lruvec, lru, zid, -nr_zone_taken[zid], false);
+#else
 		__update_lru_size(lruvec, lru, zid, -nr_zone_taken[zid]);
+#endif
 #ifdef CONFIG_MEMCG
 		mem_cgroup_update_lru_size(lruvec, lru, zid, -nr_zone_taken[zid]);
 #endif
@@ -1538,6 +1936,18 @@ static unsigned long isolate_lru_pages(unsigned long nr_to_scan,
 	unsigned long skipped = 0;
 	unsigned long scan, total_scan, nr_pages;
 	LIST_HEAD(pages_skipped);
+#ifdef CONFIG_PROTECT_LRU
+	bool is_file, has_head = false;
+	LIST_HEAD(ret_pages);
+	struct list_head *head;
+	int num, cur_num = 0;
+	struct page *check;
+
+	if (lru == LRU_INACTIVE_FILE || lru == LRU_ACTIVE_FILE)
+		is_file = true;
+	else
+		is_file = false;
+#endif
 
 	scan = 0;
 	for (total_scan = 0;
@@ -1551,7 +1961,19 @@ static unsigned long isolate_lru_pages(unsigned long nr_to_scan,
 		VM_BUG_ON_PAGE(!PageLRU(page), page);
 
 		if (page_zonenum(page) > sc->reclaim_idx) {
+#ifdef CONFIG_PROTECT_LRU
+			if (!lruvec->protect || !is_file ||
+			    !PageProtect(page)) {
+				list_move(&page->lru, &pages_skipped);
+			} else {
+				num = get_page_protect_num(page) - 1;
+				head =
+				&lruvec->heads[num].protect_page[lru].lru;
+				list_move(&page->lru, head);
+			}
+#else
 			list_move(&page->lru, &pages_skipped);
+#endif
 			nr_skipped[page_zonenum(page)]++;
 			continue;
 		}
@@ -1563,6 +1985,40 @@ static unsigned long isolate_lru_pages(unsigned long nr_to_scan,
 		 * pages, triggering a premature OOM.
 		 */
 		scan++;
+
+#ifdef CONFIG_PROTECT_LRU
+		if (PageReserved(page)) {
+			has_head = true;
+			cur_num = get_page_protect_num(page);
+			if (!cur_num)
+				cur_num = PROTECT_HEAD_MAX;
+
+			list_move(&page->lru, &ret_pages);
+			continue;
+		}
+
+		if (is_file) {
+			check = list_entry(src->next, struct page, lru);
+			num = get_page_protect_num(page);
+
+			WARN_ONCE(!has_head && PageProtect(page),
+				"Plru: %s() protect page is in normal lru, lru=%d, num=%d\n",
+				__func__, lru, num),
+
+			WARN_ONCE(has_head && !PageProtect(page),
+				"Plru: %s() normal page is in protect lru, lru=%d, num=%d\n",
+				__func__, lru, num);
+
+			WARN_ONCE(has_head && PageProtect(page) && (cur_num - 1) != num,
+				"Plru: %s() protect page is at wrong lru, lru=%d, num=%d, cur_num=%d\n",
+				__func__, lru, num, cur_num);
+
+			WARN_ONCE(!PageReserved(check),
+				"Plru: %s() normal page is at the head tmp lru, lru=%d, num=%d\n",
+				__func__, lru, num);
+		}
+#endif
+
 		switch (__isolate_lru_page(page, mode)) {
 		case 0:
 			nr_pages = hpage_nr_pages(page);
@@ -1572,14 +2028,29 @@ static unsigned long isolate_lru_pages(unsigned long nr_to_scan,
 			break;
 
 		case -EBUSY:
+#ifdef CONFIG_PROTECT_LRU
+			if (!lruvec->protect || !is_file)
+				list_move(&page->lru, src);
+			else if (!PageProtect(page)) {
+				head = &lruvec->heads[PROTECT_HEAD_END].protect_page[lru].lru;
+				list_move(&page->lru, head);
+			} else {
+				head = &lruvec->heads[get_page_protect_num(page) - 1].protect_page[lru].lru;
+				list_move(&page->lru, head);
+			}
+#else
 			/* else it is being freed elsewhere */
 			list_move(&page->lru, src);
+#endif
 			continue;
 
 		default:
 			BUG();
 		}
 	}
+#ifdef CONFIG_PROTECT_LRU
+	list_splice_tail(&ret_pages, src);
+#endif
 
 	/*
 	 * Splice any skipped pages to the start of the LRU list. Note that
@@ -1591,7 +2062,16 @@ static unsigned long isolate_lru_pages(unsigned long nr_to_scan,
 	if (!list_empty(&pages_skipped)) {
 		int zid;
 
+#ifdef CONFIG_PROTECT_LRU
+		if (!lruvec->protect || !is_file)
+			list_splice(&pages_skipped, src);
+		else {
+			head = &lruvec->heads[PROTECT_HEAD_END].protect_page[lru].lru;
+			list_splice(&pages_skipped, head);
+		}
+#else
 		list_splice(&pages_skipped, src);
+#endif
 		for (zid = 0; zid < MAX_NR_ZONES; zid++) {
 			if (!nr_skipped[zid])
 				continue;
@@ -1648,8 +2128,14 @@ int isolate_lru_page(struct page *page)
 		if (PageLRU(page)) {
 			int lru = page_lru(page);
 			get_page(page);
+			del_page_from_protect_lru_list(page, lruvec);
 			ClearPageLRU(page);
+#ifdef CONFIG_UID_PAGELIST
+			del_page_from_lru_list(page, lruvec, lru,
+					PageUIDLRU(page) ? true:false);
+#else
 			del_page_from_lru_list(page, lruvec, lru);
+#endif
 			ret = 0;
 		}
 		spin_unlock_irq(zone_lru_lock(zone));
@@ -1722,6 +2208,7 @@ putback_inactive_pages(struct lruvec *lruvec, struct list_head *page_list)
 		SetPageLRU(page);
 		lru = page_lru(page);
 		add_page_to_lru_list(page, lruvec, lru);
+		add_page_to_protect_lru_list(page, lruvec, true);
 
 		if (is_active_lru(lru)) {
 			int file = is_file_lru(lru);
@@ -1729,9 +2216,20 @@ putback_inactive_pages(struct lruvec *lruvec, struct list_head *page_list)
 			reclaim_stat->recent_rotated[file] += numpages;
 		}
 		if (put_page_testzero(page)) {
+			del_page_from_protect_lru_list(page, lruvec);
+			if (PageProtect(page))
+				trace_plru_page_free(_RET_IP_, page,
+					hpage_nr_pages(page),
+					get_page_protect_num(page));
+
 			__ClearPageLRU(page);
 			__ClearPageActive(page);
+#ifdef CONFIG_UID_PAGELIST
+			del_page_from_lru_list(page, lruvec, lru,
+					PageUIDLRU(page) ? true:false);
+#else
 			del_page_from_lru_list(page, lruvec, lru);
+#endif
 
 			if (unlikely(PageCompound(page))) {
 				spin_unlock_irq(&pgdat->lru_lock);
@@ -1780,6 +2278,10 @@ shrink_inactive_list(unsigned long nr_to_scan, struct lruvec *lruvec,
 	struct pglist_data *pgdat = lruvec_pgdat(lruvec);
 	struct zone_reclaim_stat *reclaim_stat = &lruvec->reclaim_stat;
 	bool stalled = false;
+
+#ifdef CONFIG_UID_PAGELIST
+	inactive_nr++;
+#endif
 
 	while (unlikely(too_many_isolated(pgdat, file, sc))) {
 		if (stalled)
@@ -1954,6 +2456,9 @@ static unsigned move_active_pages_to_lru(struct lruvec *lruvec,
 	struct page *page;
 	int nr_pages;
 	int nr_moved = 0;
+#ifdef CONFIG_PROTECT_LRU
+	int nr_protect_moved = 0;
+#endif
 
 	while (!list_empty(list)) {
 		page = lru_to_page(list);
@@ -1963,13 +2468,28 @@ static unsigned move_active_pages_to_lru(struct lruvec *lruvec,
 		SetPageLRU(page);
 
 		nr_pages = hpage_nr_pages(page);
+#ifdef CONFIG_UID_PAGELIST
+		update_lru_size(lruvec, lru, page_zonenum(page), nr_pages,
+						PageUIDLRU(page) ? true:false);
+#else
 		update_lru_size(lruvec, lru, page_zonenum(page), nr_pages);
+#endif
 		list_move(&page->lru, &lruvec->lists[lru]);
+		add_page_to_protect_lru_list(page, lruvec, true);
 
 		if (put_page_testzero(page)) {
+			del_page_from_protect_lru_list(page, lruvec);
+			if (PageProtect(page))
+				trace_plru_page_free(_RET_IP_, page, nr_pages,
+						get_page_protect_num(page));
 			__ClearPageLRU(page);
 			__ClearPageActive(page);
+#ifdef CONFIG_UID_PAGELIST
+			del_page_from_lru_list(page, lruvec, lru,
+					PageUIDLRU(page) ? true:false);
+#else
 			del_page_from_lru_list(page, lruvec, lru);
+#endif
 
 			if (unlikely(PageCompound(page))) {
 				spin_unlock_irq(&pgdat->lru_lock);
@@ -1980,6 +2500,13 @@ static unsigned move_active_pages_to_lru(struct lruvec *lruvec,
 				list_add(&page->lru, pages_to_free);
 		} else {
 			nr_moved += nr_pages;
+#ifdef CONFIG_PROTECT_LRU
+			if (PageProtect(page)) {
+				trace_plru_page_deactivate(_RET_IP_, page,
+						get_page_protect_num(page));
+				nr_protect_moved += nr_pages;
+			}
+#endif
 		}
 	}
 
@@ -1987,11 +2514,110 @@ static unsigned move_active_pages_to_lru(struct lruvec *lruvec,
 		__count_vm_events(PGDEACTIVATE, nr_moved);
 		count_memcg_events(lruvec_memcg(lruvec), PGDEACTIVATE,
 				   nr_moved);
+#ifdef CONFIG_PROTECT_LRU
+		if (nr_protect_moved)
+			count_vm_events(PPGDEACTIVATE, nr_protect_moved);
+#endif
 	}
 
 	return nr_moved;
 }
 
+#ifdef CONFIG_UID_PAGELIST
+#define FILE_LRU_NORMAL    0
+#define FILE_LRU_LOW          1
+#define FILE_LRU_TOO_LOW  2
+unsigned long get_max_minfree(void)
+{
+	return 16*1024;/* 64MB */
+}
+unsigned long uid_pages_size(void)
+{
+	return global_zone_page_state(NR_ZONE_UID_PAGES);
+}
+
+static int file_lru_low_level(struct lruvec *lruvec)
+{
+	unsigned long active = global_zone_page_state(NR_ZONE_ACTIVE_FILE);
+	unsigned long inactive = global_zone_page_state(NR_ZONE_INACTIVE_FILE);
+	unsigned long total_uid_pages = uid_pages_size();
+
+	if ((active + inactive) < get_max_minfree())
+		return FILE_LRU_TOO_LOW;
+	else if (((active + inactive) << 1) < (total_uid_pages >> 2))
+		return FILE_LRU_LOW;
+	else
+		return FILE_LRU_NORMAL;
+}
+
+static void shrink_uid_pages(struct lruvec *lruvec,
+				struct pglist_data *pgdat,
+				struct scan_control *sc)
+{
+	LIST_HEAD(putback_list);
+	LIST_HEAD(frees_list);
+	unsigned long nr_reclaimed = 0, nr_isolate_failed = 0;
+	unsigned long uid_pages = uid_pages_size();
+	long nr_to_shrink = uid_pages >> sc->priority;
+	int level = file_lru_low_level(lruvec);
+	struct uid_hotness_node *node_p;
+	struct page *page;
+
+	if (uid_pages <= 0)
+		return;
+
+	if (level == FILE_LRU_TOO_LOW)
+		nr_to_shrink = uid_pages;
+
+	read_lock(&hotness_list_lock);
+	spin_lock_irq(&pgdat->lru_lock);
+	list_for_each_entry(node_p, &uid_hotness_list, list) {
+		struct uid_node *uid_node_p = find_uid_node(node_p->uid, lruvec);
+
+		if (!nr_to_shrink)
+			break;
+
+		if (uid_node_p == NULL)
+			continue;
+
+		while (!list_empty(&uid_node_p->page_cache_list)) {
+			page = lru_to_page(&uid_node_p->page_cache_list);
+			VM_BUG_ON_PAGE(!PageUIDLRU(page), page);
+
+			if (isolate_uid_lru_pages(page)) {
+				list_move(&page->lru, &putback_list);
+				nr_isolate_failed++;
+				continue;
+			}
+
+			ClearPageActive(page);
+			list_add(&page->lru, &frees_list);
+			nr_to_shrink--;
+			if (!nr_to_shrink)
+				break;
+		}
+
+		list_splice_init(&putback_list, &uid_node_p->page_cache_list);
+	}
+	spin_unlock_irq(&pgdat->lru_lock);
+	read_unlock(&hotness_list_lock);
+
+	if (level != FILE_LRU_TOO_LOW)
+		nr_reclaimed = shrink_page_list(&frees_list, pgdat, sc,
+				TTU_IGNORE_ACCESS, NULL, true);
+
+	while (!list_empty(&frees_list)) {
+		page = lru_to_page(&frees_list);
+		list_del(&page->lru);
+		putback_lru_page(page);
+	}
+
+	sc->nr_reclaimed += nr_reclaimed;
+	/*pr_err("%s: reclaimed:%lu isolate:%lu isolate_failed:%lu ",
+			__func__, nr_reclaimed,
+			sc->nr_to_reclaim << 1, nr_isolate_failed);*/
+}
+#endif
 static void shrink_active_list(unsigned long nr_to_scan,
 			       struct lruvec *lruvec,
 			       struct scan_control *sc,
@@ -2010,7 +2636,9 @@ static void shrink_active_list(unsigned long nr_to_scan,
 	isolate_mode_t isolate_mode = 0;
 	int file = is_file_lru(lru);
 	struct pglist_data *pgdat = lruvec_pgdat(lruvec);
-
+#ifdef CONFIG_UID_PAGELIST
+	active_nr++;
+#endif
 	lru_add_drain();
 
 	if (!sc->may_unmap)
@@ -2091,6 +2719,12 @@ static void shrink_active_list(unsigned long nr_to_scan,
 	free_hot_cold_page_list(&l_hold, true);
 	trace_mm_vmscan_lru_shrink_active(pgdat->node_id, nr_taken, nr_activate,
 			nr_deactivate, nr_rotated, sc->priority, file);
+#ifdef CONFIG_UID_PAGELIST
+	if (sysctl_uid_pagelist_switch &&
+		((file_lru_low_level(lruvec)) ||
+		(!current_is_kswapd() && sc->priority <= 11 && (sc->nr_reclaimed < sc->nr_to_reclaim))))
+		shrink_uid_pages(lruvec, pgdat, sc);
+#endif
 }
 
 /*
@@ -2210,6 +2844,11 @@ static void get_scan_count(struct lruvec *lruvec, struct mem_cgroup *memcg,
 	unsigned long ap, fp;
 	enum lru_list lru;
 
+#ifdef CONFIG_DIRECT_SWAPPINESS
+	if (!current_is_kswapd())
+		swappiness = direct_vm_swappiness;
+#endif
+
 	/* If we have no swap space, do not bother scanning anon pages. */
 	if (!sc->may_swap || mem_cgroup_get_nr_swap_pages(memcg) <= 0) {
 		scan_balance = SCAN_FILE;
@@ -2289,7 +2928,8 @@ static void get_scan_count(struct lruvec *lruvec, struct mem_cgroup *memcg,
 	 * lruvec even if it has plenty of old anonymous pages unless the
 	 * system is under heavy pressure.
 	 */
-	if (!inactive_list_is_low(lruvec, true, sc, false) &&
+	if (!IS_ENABLED(CONFIG_SCAN_BALANCE_ANON_FILE) &&
+	    !inactive_list_is_low(lruvec, true, sc, false) &&
 	    lruvec_lru_size(lruvec, LRU_INACTIVE_FILE, sc->reclaim_idx) >> sc->priority) {
 		scan_balance = SCAN_FILE;
 		goto out;
@@ -2413,6 +3053,9 @@ static void shrink_node_memcg(struct pglist_data *pgdat, struct mem_cgroup *memc
 	unsigned long nr_to_reclaim = sc->nr_to_reclaim;
 	struct blk_plug plug;
 	bool scan_adjusted;
+#ifdef CONFIG_PROTECT_LRU
+	unsigned long normal_file, protect_file, ratio, flags;
+#endif
 
 	get_scan_count(lruvec, memcg, sc, nr, lru_pages);
 
@@ -2515,6 +3158,27 @@ static void shrink_node_memcg(struct pglist_data *pgdat, struct mem_cgroup *memc
 	if (inactive_list_is_low(lruvec, false, sc, true))
 		shrink_active_list(SWAP_CLUSTER_MAX, lruvec,
 				   sc, LRU_ACTIVE_ANON);
+
+#ifdef CONFIG_PROTECT_LRU
+	if (lruvec->protect) {
+		protect_file = global_node_page_state(NR_PROTECT_ACTIVE_FILE) +
+			       global_node_page_state(NR_PROTECT_INACTIVE_FILE);
+		normal_file = global_node_page_state(NR_ACTIVE_FILE) +
+			      global_node_page_state(NR_INACTIVE_FILE) -
+			      protect_file;
+
+		if (protect_file)
+			ratio = normal_file * 100 / protect_file;
+		else
+			ratio = 0;
+
+		if (ratio && ratio < protect_reclaim_ratio) {
+			spin_lock_irqsave(&(pgdat->lru_lock), flags);
+			shrink_protect_lru(lruvec, true);
+			spin_unlock_irqrestore(&(pgdat->lru_lock), flags);
+		}
+	}
+#endif
 }
 
 /* Use reclaim/compaction for costly allocs or under memory pressure */
@@ -2902,7 +3566,18 @@ retry:
 	}
 
 	delayacct_freepages_end();
-
+#ifdef CONFIG_UID_PAGELIST
+	if (global_reclaim(sc)) {
+		if (sc->priority <= 12 && sc->priority > 10)
+			__count_zid_vm_events(ALLOCSTALL_PRI1, sc->reclaim_idx, 1);
+		else if (sc->priority <= 10 && sc->priority > 5)
+			__count_zid_vm_events(ALLOCSTALL_PRI2, sc->reclaim_idx, 1);
+		else if (sc->priority <= 5 && sc->priority > 1)
+			__count_zid_vm_events(ALLOCSTALL_PRI3, sc->reclaim_idx, 1);
+		else
+			__count_zid_vm_events(ALLOCSTALL_PRI4, sc->reclaim_idx, 1);
+	}
+#endif
 	if (sc->nr_reclaimed)
 		return sc->nr_reclaimed;
 
@@ -3440,6 +4115,14 @@ static int balance_pgdat(pg_data_t *pgdat, int order, int classzone_idx)
 		pgdat->kswapd_failures++;
 
 out:
+#ifdef CONFIG_UID_PAGELIST
+	if (sc.priority < 5)
+		priority_nr[0]++;
+	else if (sc.priority > 5 && sc.priority < 10)
+		priority_nr[1]++;
+	else
+		priority_nr[2]++;
+#endif
 	snapshot_refaults(NULL, pgdat);
 	psi_memstall_leave(&pflags);
 	/*
@@ -3908,6 +4591,12 @@ static int __node_reclaim(struct pglist_data *pgdat, gfp_t gfp_mask, unsigned in
 		do {
 			shrink_node(pgdat, &sc);
 		} while (sc.nr_reclaimed < nr_pages && --sc.priority >= 0);
+#ifdef CONFIG_UID_PAGELIST
+		if (sc.priority >= 0 && sc.priority <= 2)
+			__count_zid_vm_events(ALLOCSTALL_PRI2, sc->reclaim_idx, 1);
+		else
+			__count_zid_vm_events(ALLOCSTALL_PRI1, sc->reclaim_idx, 1);
+#endif
 	}
 
 	p->reclaim_state = NULL;
@@ -4025,7 +4714,12 @@ void check_move_unevictable_pages(struct page **pages, int nr_pages)
 
 			VM_BUG_ON_PAGE(PageActive(page), page);
 			ClearPageUnevictable(page);
+#ifdef CONFIG_UID_PAGELIST
+			del_page_from_lru_list(page, lruvec, LRU_UNEVICTABLE,
+						PageUIDLRU(page) ? true:false);
+#else
 			del_page_from_lru_list(page, lruvec, LRU_UNEVICTABLE);
+#endif
 			add_page_to_lru_list(page, lruvec, lru);
 			pgrescued++;
 		}

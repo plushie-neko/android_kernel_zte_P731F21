@@ -19,6 +19,9 @@
 #include <linux/page-flags-layout.h>
 #include <linux/atomic.h>
 #include <asm/page.h>
+#ifdef CONFIG_PROTECT_LRU
+#include <linux/mm_types.h>
+#endif
 
 /* Free memory management - zoned buddy allocator.  */
 #ifndef CONFIG_FORCE_MAX_ZONEORDER
@@ -58,6 +61,9 @@ enum migratetype {
 	 */
 	MIGRATE_CMA,
 #endif
+#ifdef CONFIG_BIGGER_ORDER_UNMOV
+	MIGRATE_UNMOVABLE_SEC,
+#endif
 #ifdef CONFIG_MEMORY_ISOLATION
 	MIGRATE_ISOLATE,	/* can't allocate from here */
 #endif
@@ -80,6 +86,12 @@ static inline bool is_migrate_movable(int mt)
 	return is_migrate_cma(mt) || mt == MIGRATE_MOVABLE;
 }
 
+#ifdef CONFIG_BIGGER_ORDER_UNMOV
+static inline int is_migrate_unmov_sec(int migratetype)
+{
+	return migratetype == MIGRATE_UNMOVABLE_SEC;
+}
+#endif
 #define for_each_migratetype_order(order, type) \
 	for (order = 0; order < MAX_ORDER; order++) \
 		for (type = 0; type < MIGRATE_TYPES; type++)
@@ -96,6 +108,9 @@ extern int page_group_by_mobility_disabled;
 struct free_area {
 	struct list_head	free_list[MIGRATE_TYPES];
 	unsigned long		nr_free;
+#ifdef CONFIG_BIGGER_ORDER_UNMOV
+	unsigned long		nr_free_unmov_sec;
+#endif
 };
 
 struct pglist_data;
@@ -150,7 +165,14 @@ enum zone_stat_item {
 #if IS_ENABLED(CONFIG_ZSMALLOC)
 	NR_ZSPAGES,		/* allocated in zsmalloc */
 #endif
+#ifdef CONFIG_UID_PAGELIST
+	NR_ZONE_UID_PAGES,
+#endif
 	NR_FREE_CMA_PAGES,
+	NR_FREE_HIGHATOMIC_PAGES,
+#ifdef CONFIG_BIGGER_ORDER_UNMOV
+	NR_FREE_UNMOV_SEC_POOL,
+#endif
 	NR_VM_ZONE_STAT_ITEMS };
 
 enum node_stat_item {
@@ -160,6 +182,13 @@ enum node_stat_item {
 	NR_INACTIVE_FILE,	/*  "     "     "   "       "         */
 	NR_ACTIVE_FILE,		/*  "     "     "   "       "         */
 	NR_UNEVICTABLE,		/*  "     "     "   "       "         */
+#ifdef CONFIG_PROTECT_LRU
+	NR_PROTECT_LRU_BASE,
+	NR_PROTECT_INACTIVE_ANON = NR_PROTECT_LRU_BASE,
+	NR_PROTECT_ACTIVE_ANON,
+	NR_PROTECT_INACTIVE_FILE,
+	NR_PROTECT_ACTIVE_FILE,
+#endif
 	NR_SLAB_RECLAIMABLE,
 	NR_SLAB_UNRECLAIMABLE,
 	NR_ISOLATED_ANON,	/* Temporary isolated pages from anon lru */
@@ -237,13 +266,40 @@ struct zone_reclaim_stat {
 	unsigned long		recent_scanned[2];
 };
 
+#ifdef CONFIG_PROTECT_LRU
+/* 4 comes from PROTECT_LRU_WIDTH, 3 protect heads and 1 normal head */
+#define PROTECT_HEAD_MAX	4
+#define PROTECT_HEAD_END	(PROTECT_HEAD_MAX - 1)
+
+struct protect_head {
+	struct page protect_page[NR_LRU_LISTS - 1];
+	unsigned long max_pages;
+	unsigned long cur_pages;
+};
+#endif
+
+#ifdef CONFIG_UID_PAGELIST
+struct uid_node {
+	struct uid_node __rcu *next;
+	uid_t uid;
+	struct list_head  page_cache_list;
+	struct rcu_head rcu;
+};
+#endif
 struct lruvec {
 	struct list_head		lists[NR_LRU_LISTS];
+#ifdef CONFIG_UID_PAGELIST
+	struct uid_node **uid_hash;
+#endif
 	struct zone_reclaim_stat	reclaim_stat;
 	/* Evictions & activations on the inactive file list */
 	atomic_long_t			inactive_age;
 	/* Refaults at the time of last reclaim cycle */
 	unsigned long			refaults;
+#ifdef CONFIG_PROTECT_LRU
+	struct protect_head heads[PROTECT_HEAD_MAX];
+	bool protect;
+#endif
 #ifdef CONFIG_MEMCG
 	struct pglist_data *pgdat;
 #endif
@@ -802,7 +858,11 @@ enum memmap_context {
 extern void init_currently_empty_zone(struct zone *zone, unsigned long start_pfn,
 				     unsigned long size);
 
+#ifdef CONFIG_PROTECT_LRU
+extern void lruvec_init(struct mem_cgroup *memcg, struct lruvec *lruvec);
+#else
 extern void lruvec_init(struct lruvec *lruvec);
+#endif
 
 static inline struct pglist_data *lruvec_pgdat(struct lruvec *lruvec)
 {

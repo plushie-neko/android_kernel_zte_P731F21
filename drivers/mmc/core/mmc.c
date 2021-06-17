@@ -28,8 +28,18 @@
 #include "quirks.h"
 #include "sd_ops.h"
 #include "pwrseq.h"
+#include "mmc_manf_info.h"
+#ifdef CONFIG_MMC_SPRD_BOOTDEVICE
+#include <linux/mmc/sprd-proc-bootdevice.h>
+#endif
+
+#ifdef CONFIG_EMMC_SOFTWARE_CQ_SUPPORT
+#include <linux/kthread.h>
+#endif
 
 #define DEFAULT_CMD6_TIMEOUT_MS	500
+#define MMC_REV_CMD_FOR_MANU 60
+#define BW_GC_CMD_TIMEOUT_MS 100
 #define MIN_CACHE_EN_TIMEOUT_MS 1600
 
 static const unsigned int tran_exp[] = {
@@ -358,7 +368,33 @@ static void mmc_manage_gp_partitions(struct mmc_card *card, u8 *ext_csd)
 
 /* Minimum partition switch timeout in milliseconds */
 #define MMC_MIN_PART_SWITCH_TIME	300
-
+#ifdef CONFIG_MMC_SPRD_BOOTDEVICE
+static void sprd_bootdevice_csdinfo_get(struct mmc_card *card)
+{
+	set_bootdevice_fwrev(card->ext_csd.fwrev);
+	set_bootdevice_ife_time_est_typ(card->ext_csd.device_life_time_est_typ_a,card->ext_csd.device_life_time_est_typ_b);
+	set_bootdevice_rev(card->ext_csd.rev);
+	set_bootdevice_pre_eol_info(card->ext_csd.pre_eol_info);
+	set_bootdevice_enhanced_area_offset(card->ext_csd.enhanced_area_offset);
+	set_bootdevice_enhanced_area_size(card->ext_csd.enhanced_area_size);
+	set_bootdevice_size(((u32)card->ext_csd.raw_sectors[3]<<24)+
+		((u32)card->ext_csd.raw_sectors[2]<<16) +
+		((u32)card->ext_csd.raw_sectors[1]<<8)+((u32)card->ext_csd.raw_sectors[0]));
+	set_bootdevice_type();
+}
+static void sprd_bootdevice_cidinfo_get(struct mmc_card *card)
+{
+	set_bootdevice_csd(card->raw_csd);
+	set_bootdevice_product_name(card->cid.prod_name);
+	set_bootdevice_manfid(card->cid.manfid);
+	set_bootdevice_oemid(card->cid.oemid);
+	set_bootdevice_serial(card->cid.serial);
+	set_bootdevice_prv(card->cid.prv);
+	set_bootdevice_hwrev(card->cid.hwrev);
+	set_bootdevice_ocr(card->ocr);
+	set_bootdevice_erase_size(card->erase_size << 9);
+}
+#endif
 /*
  * Decode extended CSD.
  */
@@ -635,6 +671,13 @@ static int mmc_decode_ext_csd(struct mmc_card *card, u8 *ext_csd)
 			ext_csd[EXT_CSD_DEVICE_LIFE_TIME_EST_TYP_B];
 	}
 
+#ifdef CONFIG_MMC_SPRD_BOOTDEVICE
+	sprd_bootdevice_csdinfo_get(card);
+#endif
+
+
+#if defined(CONFIG_EMMC_SOFTWARE_CQ_SUPPORT)
+
 	/* eMMC v5.1 or later */
 	if (card->ext_csd.rev >= 8) {
 		card->ext_csd.cmdq_support = ext_csd[EXT_CSD_CMDQ_SUPPORT] &
@@ -644,7 +687,7 @@ static int mmc_decode_ext_csd(struct mmc_card *card, u8 *ext_csd)
 		/* Exclude inefficiently small queue depths */
 		if (card->ext_csd.cmdq_depth <= 2) {
 			card->ext_csd.cmdq_support = false;
-			card->ext_csd.cmdq_depth = 0;
+			card->ext_csd.cmdq_depth = 2;
 		}
 		if (card->ext_csd.cmdq_support) {
 			pr_debug("%s: Command Queue supported depth %u\n",
@@ -652,6 +695,8 @@ static int mmc_decode_ext_csd(struct mmc_card *card, u8 *ext_csd)
 				 card->ext_csd.cmdq_depth);
 		}
 	}
+#endif
+
 out:
 	return err;
 }
@@ -688,7 +733,9 @@ static int mmc_read_ext_csd(struct mmc_card *card)
 
 		return err;
 	}
-
+#ifdef CONFIG_MMC_SPRD_BOOTDEVICE
+	set_bootdevice_ext_csd(ext_csd);
+#endif
 	err = mmc_decode_ext_csd(card, ext_csd);
 	kfree(ext_csd);
 	return err;
@@ -698,6 +745,15 @@ static int mmc_compare_ext_csds(struct mmc_card *card, unsigned bus_width)
 {
 	u8 *bw_ext_csd;
 	int err;
+
+#if defined(CONFIG_EMMC_SOFTWARE_CQ_SUPPORT)
+	/* add for emmc reset when error happen */
+	/* return directly because compare fail seldom happens when reinit
+	 * emmc
+	 */
+	if (emmc_resetting_when_cmdq)
+		return 0;
+#endif
 
 	if (bus_width == MMC_BUS_WIDTH_1)
 		return 0;
@@ -810,6 +866,329 @@ static ssize_t mmc_fwrev_show(struct device *dev,
 
 static DEVICE_ATTR(fwrev, S_IRUGO, mmc_fwrev_show, NULL);
 
+/*add by ssy@03-14-2011: export emmc_info for e-mode*/
+/* typedef struct _mmc_manf_info {
+	int id;
+	char *name;
+} mmc_manf_info;
+
+mmc_manf_info man_list[] = {
+	{0x02, "Sandisk"},
+	{0x11, "Toshiba"},
+	{0x13, "Micro"},
+	{0x15, "Sumsung"},
+	{0x45, "Sandisk"},
+	{0x70, "Kingston"},
+	{0x90, "Hynix"},
+	{0xF4, "Biwin"},
+	{0x88, "Longsys"},
+};  */
+
+struct mmc_card proc_card;/*wangxiaomei add*/
+struct mmc_card *p_card = 0;
+
+static ssize_t mmc_info_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mmc_card *card = container_of(dev, struct mmc_card, dev);
+	int card_block_size = 512;
+	char *memtype = "UNKNOWN";
+	char *manfname = "UNKNOWN";
+	int len = 2048;
+	int i = 0;
+
+	switch (card->type) {
+	case MMC_TYPE_MMC:
+		memtype = "MMC";
+		break;
+
+	case MMC_TYPE_SD:
+		memtype = "SD";
+		break;
+
+	case MMC_TYPE_SDIO:
+		memtype = "SDIO";
+		break;
+
+	default:
+		memtype = "UNKNOWN";
+		break;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(man_list); i++) {
+		if (man_list[i].id == card->cid.manfid) {
+			manfname = man_list[i].name;
+			break;
+		}
+	}
+
+return snprintf(buf, len, "Memory Type: %s\n"
+		"Size(sectors): %u\n"
+		"Block Length (bytes): %d\n"
+		"Size (kB): %u\n"
+		"Manufacture ID: 0x%06x(%s)\n"
+		"OEM/Application ID: 0x%04x\n"
+		"Product Name: %s\n"
+		"Product serial #: 0x%08x\n"
+		"FirmWare Revision (cid): 0x%x\n"
+		"HardWare Revision: 0x%x\n"
+		"Manufacturing Date: %02d/%04d\n",
+		memtype,
+		card->ext_csd.sectors,
+		card_block_size,
+		(card->ext_csd.sectors / 1024) * card_block_size,
+		card->cid.manfid, manfname,
+		card->cid.oemid,
+		card->cid.prod_name,
+		card->cid.serial,
+		card->cid.fwrev,
+		card->cid.hwrev,
+		card->cid.month, card->cid.year);
+}
+
+static DEVICE_ATTR(info, S_IRUGO, mmc_info_show, NULL);
+/*end*/
+/*[ECID:000000] ZTEBSP wangxiaomei record eMMC info into /proc/driver/emmc file, 20131108, begin*/
+#include <linux/proc_fs.h>
+#include <linux/string_helpers.h>
+static struct proc_dir_entry *d_entry;
+static char emmc_module_name[64] = "";
+
+static int emmc_proc_show(struct seq_file *m, void *v)
+{
+	seq_printf(m, "emmc type: %s\n", emmc_module_name);
+	return 0;
+}
+
+static int emmc_proc_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, emmc_proc_show, NULL);
+}
+
+static const struct file_operations emmc_proc_fops = {
+	.open		= emmc_proc_open,
+	.read		= seq_read,
+	.llseek		= seq_lseek,
+	.release	= single_release,
+};
+void init_emmc_info_proc(struct mmc_host *host);
+void deinit_emmc_info_proc(void);
+
+void init_emmc_id_proc(struct mmc_host *host);
+void deinit_emmc_id_proc(void);
+void init_ddr_id_proc(struct mmc_host *host);
+void deinit_ddr_id_proc(void);
+
+
+/**
+ * string_get_size - get the size in the specified units
+ * @size:	The size to be converted
+ * @units:	units to use (powers of 1000 or 1024)
+ * @buf:	buffer to format to
+ * @len:	length of buffer
+ *
+ * This function returns a string formatted to 3 significant figures
+ * giving the size in the required units.  Returns 0 on success or
+ * error on failure.  @buf is always zero terminated.
+ *
+ */
+static int zte_string_get_size(u64 size, const enum string_size_units units,
+		    char *buf, int len)
+{
+	static const char *const units_10[] = {
+		"B", "kB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB", NULL
+	};
+	static const char *const units_2[] = {
+		"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB", "ZiB", "YiB",
+		NULL
+	};
+	static const char *const *const units_str[] = {
+		[STRING_UNITS_10] = units_10,
+		[STRING_UNITS_2] = units_2,
+	};
+	static const unsigned int divisor[] = {
+		[STRING_UNITS_10] = 1000,
+		[STRING_UNITS_2] = 1024,
+	};
+	int i, j;
+	u64 remainder = 0, sf_cap;
+	char tmp[8];
+
+	tmp[0] = '\0';
+	i = 0;
+	if (size >= divisor[units]) {
+		while (size >= divisor[units] && units_str[units][i]) {
+			remainder = do_div(size, divisor[units]);
+			i++;
+		}
+
+		sf_cap = size;
+		for (j = 0; sf_cap*10 < 1000; j++)
+			sf_cap *= 10;
+
+		if (j) {
+			remainder *= 1000;
+			do_div(remainder, divisor[units]);
+			snprintf(tmp, sizeof(tmp), ".%02lld",
+				 (unsigned long long)remainder);
+			tmp[2] = '\0';
+		}
+	}
+
+	snprintf(buf, len, "%lld%sGB", (unsigned long long)size,
+		 tmp);
+
+	return 0;
+}
+
+static int emmc_id_proc_show(struct seq_file *m, void *v)
+{
+	struct mmc_card *card = &proc_card;
+	char fwrev[19] = {0};
+	char *manfname = "UNKNOWN";
+	int i = 0;
+	char cap_str[10];
+
+	for (i = 0; i < ARRAY_SIZE(man_list); i++) {
+		if (man_list[i].id == card->cid.manfid) {
+			manfname = man_list[i].name;
+			break;
+		}
+	}
+
+	zte_string_get_size((u64)(card->ext_csd.sectors) * 512, STRING_UNITS_10, cap_str, sizeof(cap_str));
+
+	/*zte add emmc fwrev*/
+	snprintf(fwrev, sizeof(fwrev), "0x%*phN\n", 8, card->ext_csd.fwrev);
+	fwrev[18] = '\0';
+	seq_printf(m, "%s-%s-%s-%02d/%04d-%s-NA\n",
+					manfname,
+					card->cid.prod_name,
+					fwrev,
+					card->cid.month, card->cid.year,
+					cap_str);
+
+	return 0;
+
+}
+
+static int emmc_id_proc_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, emmc_id_proc_show, NULL);
+}
+
+static const struct file_operations emmc_id_proc_fops = {
+	.open		= emmc_id_proc_open,
+	.read		= seq_read,
+	.llseek		= seq_lseek,
+	.release	= single_release,
+};
+
+
+void init_emmc_id_proc(struct mmc_host *host)
+{
+
+	struct proc_dir_entry *emmc_info;
+
+	proc_card = *(host->card);
+
+	emmc_info = proc_create("driver/emmc_id", S_IFREG | S_IRUGO, NULL, &emmc_id_proc_fops);
+
+	if (emmc_info == NULL)
+		pr_err("ZJL:Unable to create ddr_info\n");
+
+	return;
+
+}
+
+void deinit_emmc_id_proc(void)
+{
+	if (d_entry != NULL) {
+		remove_proc_entry("driver/emmc_id", NULL);
+		d_entry = NULL;
+	}
+}
+extern unsigned long totalram_pages;
+static int ddr_id_proc_show(struct seq_file *m, void *v)
+{
+	struct mmc_card *card = &proc_card;
+
+	char *manfname = "UNKNOWN";
+	int i = 0;
+	unsigned long memory;
+
+	for (i = 0; i < ARRAY_SIZE(man_list); i++) {
+		if (man_list[i].id == card->cid.manfid) {
+			manfname = man_list[i].name;
+			break;
+		}
+	}
+
+	memory = totalram_pages << (PAGE_SHIFT - 10);
+	/*1G=1048576K*/
+	if (memory < 1048576)
+		seq_printf(m,
+			"%s-NA-NA-1GB-LPDDR4\n",
+			manfname);
+	else if (memory < (1048576*2))
+		seq_printf(m,
+			"%s-NA-NA-2GB-LPDDR4\n",
+			manfname);
+	else if (memory < (1048576*3))
+		seq_printf(m,
+			"%s-NA-NA-3GB-LPDDR4\n",
+			manfname);
+	else if (memory < (1048576*4))
+		seq_printf(m,
+			"%s-NA-NA-4GB-LPDDR4\n",
+			manfname);
+	else
+		seq_printf(m,
+			"%s-NA-NA-6GB-LPDDR4\n",
+			manfname);
+
+	return 0;
+
+}
+
+static int ddr_id_proc_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, ddr_id_proc_show, NULL);
+}
+
+
+static const struct file_operations ddr_id_proc_fops = {
+	.open		= ddr_id_proc_open,
+	.read		= seq_read,
+	.llseek		= seq_lseek,
+	.release	= single_release,
+};
+
+
+void init_ddr_id_proc(struct mmc_host *host)
+{
+
+	struct proc_dir_entry *ddr_info;
+
+	proc_card = *(host->card);
+
+	ddr_info = proc_create("driver/ddr_id", S_IFREG | S_IRUGO, NULL, &ddr_id_proc_fops);
+
+	if (ddr_info == NULL)
+		pr_err("ZJL:Unable to create ddr_info\n");
+
+	return;
+
+}
+
+void deinit_ddr_id_proc(void)
+{
+	if (d_entry != NULL) {
+		remove_proc_entry("driver/ddr_id", NULL);
+		d_entry = NULL;
+	}
+}
+/*[ECID:000000] ZTEBSP wangxiaomei record eMMC info into /proc/driver/emmc file, 20131108, end*/
+
 static ssize_t mmc_dsr_show(struct device *dev,
 			    struct device_attribute *attr,
 			    char *buf)
@@ -845,6 +1224,7 @@ static struct attribute *mmc_std_attrs[] = {
 	&dev_attr_serial.attr,
 	&dev_attr_enhanced_area_offset.attr,
 	&dev_attr_enhanced_area_size.attr,
+	&dev_attr_info.attr,
 	&dev_attr_raw_rpmb_size_mult.attr,
 	&dev_attr_rel_sectors.attr,
 	&dev_attr_ocr.attr,
@@ -1494,6 +1874,29 @@ bus_speed:
 	return 0;
 }
 
+#if defined(CONFIG_EMMC_SOFTWARE_CQ_SUPPORT)
+static int mmc_select_cmdq(struct mmc_card *card)
+{
+	struct mmc_host *host = card->host;
+	int ret = 0;
+
+	ret = mmc_switch(card, EXT_CSD_CMD_SET_NORMAL,
+			EXT_CSD_CMDQ_MODE_EN, 1,
+			card->ext_csd.generic_cmd6_time);
+	if (ret)
+		goto out;
+
+	mmc_card_set_cmdq(card);
+	card->ext_csd.cmdq_en = true;
+
+out:
+	pr_notice("%s: CMDQ enable %s\n",
+		mmc_hostname(host), ret ? "fail":"done");
+
+	return ret;
+}
+#endif
+
 /*
  * Execute tuning sequence to seek the proper bus operating
  * conditions for HS200 and HS400, which sends CMD21 to the device.
@@ -1520,7 +1923,12 @@ static int mmc_hs200_tuning(struct mmc_card *card)
  * In the case of a resume, "oldcard" will contain the card
  * we're trying to reinitialise.
  */
+
+#ifdef CONFIG_MMC_FFU_FUNCTION
+int mmc_init_card(struct mmc_host *host, u32 ocr,
+#else
 static int mmc_init_card(struct mmc_host *host, u32 ocr,
+#endif
 	struct mmc_card *oldcard)
 {
 	struct mmc_card *card;
@@ -1563,7 +1971,22 @@ static int mmc_init_card(struct mmc_host *host, u32 ocr,
 	err = mmc_send_cid(host, cid);
 	if (err)
 		goto err;
+#ifdef CONFIG_MMC_FFU_FUNCTION
+	if (oldcard && (oldcard->state & MMC_QUIRK_FFUED)) {
+		/* After FFU, some fields in CID may change,
+		 * so just copy new CID into card->raw_cid
+		 */
+		memcpy((void *)oldcard->raw_cid, (void *)cid, sizeof(cid));
+		err = mmc_decode_cid(oldcard);
+		if (err)
+			goto free_card;
 
+		card = oldcard;
+		card->nr_parts = 0;
+		oldcard = NULL;
+ 
+	} else
+#endif
 	if (oldcard) {
 		if (memcmp(cid, oldcard->raw_cid, sizeof(cid)) != 0) {
 			err = -ENOENT;
@@ -1714,7 +2137,11 @@ static int mmc_init_card(struct mmc_host *host, u32 ocr,
 		if (!err)
 			card->ext_csd.power_off_notification = EXT_CSD_POWER_ON;
 	}
-
+#ifdef CONFIG_MMC_SPRD_BOOTDEVICE
+	set_bootdevice_cid(cid);
+	set_bootdevice_name(host->parent->driver->name);
+	sprd_bootdevice_cidinfo_get(card);
+#endif
 	/*
 	 * Select timing interface
 	 */
@@ -1803,6 +2230,25 @@ static int mmc_init_card(struct mmc_host *host, u32 ocr,
 	if (!oldcard)
 		host->card = card;
 
+#if defined(CONFIG_EMMC_SOFTWARE_CQ_SUPPORT)
+	/*
+	 * Enable Command Queue if supported. Note that Packed Commands cannot
+	 * be used with Command Queue.
+	 */
+	card->ext_csd.cmdq_en = false;
+	if (card->ext_csd.cmdq_support) {
+		err = mmc_select_cmdq(card);
+		if (err && err != -EBADMSG)
+			goto free_card;
+		if (err) {
+			pr_notice("%s: Enabling CMDQ failed\n",
+				mmc_hostname(card->host));
+			card->ext_csd.cmdq_support = false;
+			card->ext_csd.cmdq_depth = 2;
+			err = 0;
+		}
+	}
+#endif
 	return 0;
 
 free_card:
@@ -1811,6 +2257,7 @@ free_card:
 err:
 	return err;
 }
+
 
 static int mmc_can_sleep(struct mmc_card *card)
 {
@@ -2131,6 +2578,7 @@ int mmc_attach_mmc(struct mmc_host *host)
 {
 	int err;
 	u32 ocr, rocr;
+	static bool emmc_proc_init = false; /* record eMMC info into /proc/driver/emmc file */
 
 	WARN_ON(!host->claimed);
 
@@ -2171,6 +2619,15 @@ int mmc_attach_mmc(struct mmc_host *host)
 	err = mmc_init_card(host, rocr, NULL);
 	if (err)
 		goto err;
+
+/*[ECID:000000] ZTEBSP wangxiaomei record eMMC info into /proc/driver/emmc file, 20131108, begin*/
+	if (false == emmc_proc_init) {
+		init_emmc_id_proc(host);
+		init_ddr_id_proc(host);
+		emmc_proc_init = true;
+	}
+/*[ECID:000000] ZTEBSP wangxiaomei record eMMC info into /proc/driver/emmc file, 20131108, end*/
+	p_card = host->card;
 
 	mmc_release_host(host);
 	err = mmc_add_card(host->card);
