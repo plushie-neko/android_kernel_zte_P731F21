@@ -17,3 +17,7 @@ obj-$(CONFIG_NFC_ST_NCI)	+= st-nci/
 obj-$(CONFIG_NFC_NXP_NCI)	+= nxp-nci/
 obj-$(CONFIG_NFC_S3FWRN5)	+= s3fwrn5/
 obj-$(CONFIG_NFC_ST95HF)	+= st95hf/
+obj-$(CONFIG_NXP_NFC_PN8XT)	+= pn553/
+obj-$(CONFIG_NXP_NFC_PN8XT_PM)	+= pn553-pm/
+obj-$(CONFIG_NFC_ST21NFCJ) += st21nfc/
+obj-$(CONFIG_NFC_ST54_SPI)     += st54spi.o

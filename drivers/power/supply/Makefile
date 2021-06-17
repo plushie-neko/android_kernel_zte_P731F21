@@ -64,7 +64,12 @@ obj-$(CONFIG_CHARGER_TWL4030)	+= twl4030_charger.o
 obj-$(CONFIG_CHARGER_LP8727)	+= lp8727_charger.o
 obj-$(CONFIG_CHARGER_LP8788)	+= lp8788-charger.o
 obj-$(CONFIG_CHARGER_GPIO)	+= gpio-charger.o
+ifdef CONFIG_FAST_CHARGER
+obj-$(CONFIG_FAST_CHARGER)	+= charger-manager_for_fchg.o
+else
 obj-$(CONFIG_CHARGER_MANAGER)	+= charger-manager.o
+endif
+obj-$(CONFIG_VENDOR_SQC_CHARGER_V2)	+= charger-manager-sqc.o
 obj-$(CONFIG_CHARGER_LTC3651)	+= ltc3651-charger.o
 obj-$(CONFIG_CHARGER_MAX14577)	+= max14577_charger.o
 obj-$(CONFIG_CHARGER_DETECTOR_MAX14656)	+= max14656_charger_detector.o
@@ -82,3 +87,15 @@ obj-$(CONFIG_CHARGER_TPS65090)	+= tps65090-charger.o
 obj-$(CONFIG_CHARGER_TPS65217)	+= tps65217_charger.o
 obj-$(CONFIG_AXP288_FUEL_GAUGE) += axp288_fuel_gauge.o
 obj-$(CONFIG_AXP288_CHARGER)	+= axp288_charger.o
+obj-$(CONFIG_CHARGER_CROS_USBPD)	+= cros_usbpd-charger.o
+obj-$(CONFIG_CHARGER_SC2731)	+= sc2731_charger.o
+obj-$(CONFIG_FUEL_GAUGE_SC27XX)	+= sc27xx_fuel_gauge.o
+obj-$(CONFIG_CHARGER_SC2703)	+= sc2703-charger.o
+obj-$(CONFIG_CHARGER_FAN54015)	+= fan54015-charger.o
+obj-$(CONFIG_CHARGER_ETA6937)	+= eta6937-charger.o
+obj-$(CONFIG_CHARGER_BQ2560X)	+= bq2560x-charger.o
+obj-$(CONFIG_CHARGER_BQ2560X_2)	+= bq2560x-charger_2.o
+obj-$(CONFIG_CHARGER_BQ2597X)	+= bq2597x-charger.o
+obj-$(CONFIG_CHARGER_SC2720)	+= sc2720_charger.o
+obj-$(CONFIG_CHARGER_SC2721)	+= sc2721_charger.o
+obj-$(CONFIG_FAST_CHARGER_SC2730) += sc2730_fast_charger.o

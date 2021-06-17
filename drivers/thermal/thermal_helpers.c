@@ -25,6 +25,11 @@
 
 #include "thermal_core.h"
 
+#ifdef ZTE_FEATURE_CCC_AUTHENTICATION
+#include <linux/power_supply.h>
+extern void power_supply_changed(struct power_supply *psy);
+extern struct power_supply *power_supply_get_by_name(const char *name);
+#endif
 int get_tz_trend(struct thermal_zone_device *tz, int trip)
 {
 	enum thermal_trend trend;
@@ -83,6 +88,10 @@ int thermal_zone_get_temp(struct thermal_zone_device *tz, int *temp)
 	int count;
 	int crit_temp = INT_MAX;
 	enum thermal_trip_type type;
+#ifdef ZTE_FEATURE_CCC_AUTHENTICATION
+	static int last_temp = 0;
+	int now_temp = 0;
+#endif
 
 	if (!tz || IS_ERR(tz) || !tz->ops->get_temp)
 		goto exit;
@@ -90,6 +99,21 @@ int thermal_zone_get_temp(struct thermal_zone_device *tz, int *temp)
 	mutex_lock(&tz->lock);
 
 	ret = tz->ops->get_temp(tz, temp);
+
+#ifdef ZTE_FEATURE_CCC_AUTHENTICATION
+	now_temp = (*temp)/1000;
+	if (!ret && tz->type != NULL && (!strcmp(tz->type, "pa-thmzone") ||
+	  (!strcmp(tz->type, "board-thmzone"))) && (now_temp != last_temp)) {
+		pr_info("sensor is %s, last_temp is %d, now_temp is %d\n",
+		    tz->type, last_temp, now_temp);
+		if (power_supply_get_by_name("battery")) {
+		    power_supply_changed(power_supply_get_by_name("battery"));
+		} else {
+		    pr_info("power supply get battery failed\n");
+		}
+	    last_temp = now_temp;
+	}
+#endif
 
 	if (IS_ENABLED(CONFIG_THERMAL_EMULATION) && tz->emul_temperature) {
 		for (count = 0; count < tz->trips; count++) {

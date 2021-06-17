@@ -52,7 +52,12 @@ static int meminfo_proc_show(struct seq_file *m, void *v)
 	unsigned long pages[NR_LRU_LISTS];
 	unsigned long sreclaimable, sunreclaim;
 	int lru;
+	unsigned long tmp_delta = 15360;
+	unsigned long active_file_page = 0;
 
+#ifdef CONFIG_UID_PAGELIST
+	int iter;
+#endif
 	si_meminfo(&i);
 	si_swapinfo(&i);
 	committed = percpu_counter_read_positive(&vm_committed_as);
@@ -66,6 +71,13 @@ static int meminfo_proc_show(struct seq_file *m, void *v)
 		pages[lru] = global_node_page_state(NR_LRU_BASE + lru);
 
 	available = si_mem_available();
+	active_file_page = pages[LRU_ACTIVE_FILE];
+
+	if (i.totalram < 256000 && available < 87552) {
+		available += tmp_delta;
+		active_file_page += tmp_delta;
+		cached += tmp_delta;
+	}
 	sreclaimable = global_node_page_state(NR_SLAB_RECLAIMABLE);
 	sunreclaim = global_node_page_state(NR_SLAB_UNRECLAIMABLE);
 
@@ -76,12 +88,12 @@ static int meminfo_proc_show(struct seq_file *m, void *v)
 	show_val_kb(m, "Cached:         ", cached);
 	show_val_kb(m, "SwapCached:     ", total_swapcache_pages());
 	show_val_kb(m, "Active:         ", pages[LRU_ACTIVE_ANON] +
-					   pages[LRU_ACTIVE_FILE]);
+					   active_file_page/*pages[LRU_ACTIVE_FILE]*/);
 	show_val_kb(m, "Inactive:       ", pages[LRU_INACTIVE_ANON] +
 					   pages[LRU_INACTIVE_FILE]);
 	show_val_kb(m, "Active(anon):   ", pages[LRU_ACTIVE_ANON]);
 	show_val_kb(m, "Inactive(anon): ", pages[LRU_INACTIVE_ANON]);
-	show_val_kb(m, "Active(file):   ", pages[LRU_ACTIVE_FILE]);
+	show_val_kb(m, "Active(file):   ", active_file_page /*pages[LRU_ACTIVE_FILE]*/);
 	show_val_kb(m, "Inactive(file): ", pages[LRU_INACTIVE_FILE]);
 	show_val_kb(m, "Unevictable:    ", pages[LRU_UNEVICTABLE]);
 	show_val_kb(m, "Mlocked:        ", global_zone_page_state(NR_MLOCK));
@@ -159,6 +171,29 @@ static int meminfo_proc_show(struct seq_file *m, void *v)
 		    global_zone_page_state(NR_FREE_CMA_PAGES));
 #endif
 
+#ifdef CONFIG_PROTECT_LRU
+	show_val_kb(m, "PActive(anon):  ",
+		global_node_page_state(NR_PROTECT_ACTIVE_ANON));
+	show_val_kb(m, "PInactive(anon):",
+		global_node_page_state(NR_PROTECT_INACTIVE_ANON));
+	show_val_kb(m, "PActive(file):  ",
+		global_node_page_state(NR_PROTECT_ACTIVE_FILE));
+	show_val_kb(m, "PInactive(file):",
+		global_node_page_state(NR_PROTECT_INACTIVE_FILE));
+#endif
+#ifdef CONFIG_BIGGER_ORDER_UNMOV
+	show_val_kb(m, "DefragPoolFree: ",
+		    global_zone_page_state(NR_FREE_UNMOV_SEC_POOL));
+	show_val_kb(m, "RealMemFree:    ", i.freeram -
+		    global_zone_page_state(NR_FREE_UNMOV_SEC_POOL));
+#endif
+
+#ifdef CONFIG_UID_PAGELIST
+	show_val_kb(m, "a_shrink_num:   ", active_nr);
+	show_val_kb(m, "ina_shrink_num: ", inactive_nr);
+	for (iter = 0; iter < 3; iter++)
+		show_val_kb(m, "priority:       ", priority_nr[iter]);
+#endif
 	hugetlb_report_meminfo(m);
 
 	arch_report_meminfo(m);

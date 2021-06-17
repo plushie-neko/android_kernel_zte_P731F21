@@ -693,7 +693,7 @@ static int iio_verify_update(struct iio_dev *indio_dev,
 
 	memset(config, 0, sizeof(*config));
 	config->watermark = ~0;
-
+	dev_info(&indio_dev->dev, "iio_verify_update");
 	/*
 	 * If there is just one buffer and we are removing it there is nothing
 	 * to verify.
@@ -766,12 +766,15 @@ static int iio_verify_update(struct iio_dev *indio_dev,
 				    compound_mask,
 				    strict_scanmask);
 		kfree(compound_mask);
-		if (scan_mask == NULL)
+		if (scan_mask == NULL) {
+			dev_err(&indio_dev->dev, "sacn mask is NULL");
 			return -EINVAL;
+		}
 	} else {
 	    scan_mask = compound_mask;
+	    dev_err(&indio_dev->dev, "compound mask is (%lu)", *compound_mask);
 	}
-
+	dev_info(&indio_dev->dev, "scan mask is (%lu)", *scan_mask);
 	config->scan_bytes = iio_compute_scan_bytes(indio_dev,
 				    scan_mask, scan_timestamp);
 	config->scan_mask = scan_mask;
@@ -920,7 +923,7 @@ static int iio_enable_buffers(struct iio_dev *indio_dev,
 	indio_dev->scan_bytes = config->scan_bytes;
 
 	iio_update_demux(indio_dev);
-
+	dev_info(&indio_dev->dev, "iio_enable_buffers");
 	/* Wind up again */
 	if (indio_dev->setup_ops->preenable) {
 		ret = indio_dev->setup_ops->preenable(indio_dev);
@@ -932,6 +935,7 @@ static int iio_enable_buffers(struct iio_dev *indio_dev,
 	}
 
 	if (indio_dev->info->update_scan_mode) {
+	dev_info(&indio_dev->dev, "updata scan mode");
 		ret = indio_dev->info
 			->update_scan_mode(indio_dev,
 					   indio_dev->active_scan_mask);
@@ -975,6 +979,7 @@ err_run_postdisable:
 	if (indio_dev->setup_ops->postdisable)
 		indio_dev->setup_ops->postdisable(indio_dev);
 err_undo_config:
+	dev_err(&indio_dev->dev, "scan_mask reset1");
 	indio_dev->active_scan_mask = NULL;
 
 	return ret;
@@ -1018,6 +1023,7 @@ static int iio_disable_buffers(struct iio_dev *indio_dev)
 	}
 
 	iio_free_scan_mask(indio_dev, indio_dev->active_scan_mask);
+	dev_info(&indio_dev->dev, "scan_mask reset2");
 	indio_dev->active_scan_mask = NULL;
 
 	return ret;
@@ -1029,27 +1035,33 @@ static int __iio_update_buffers(struct iio_dev *indio_dev,
 {
 	struct iio_device_config new_config;
 	int ret;
-
+	dev_info(&indio_dev->dev, "iio_update_buffer");
 	ret = iio_verify_update(indio_dev, insert_buffer, remove_buffer,
 		&new_config);
-	if (ret)
+	if (ret) {
+		dev_err(&indio_dev->dev, "verify err");
 		return ret;
+	}
 
 	if (insert_buffer) {
 		ret = iio_buffer_request_update(indio_dev, insert_buffer);
-		if (ret)
+		if (ret) {
+			dev_err(&indio_dev->dev, "buffer request err");
 			goto err_free_config;
+		}
 	}
 
 	ret = iio_disable_buffers(indio_dev);
-	if (ret)
+	if (ret) {
+		dev_err(&indio_dev->dev, "disable err");
 		goto err_deactivate_all;
+	}
 
 	if (remove_buffer)
 		iio_buffer_deactivate(remove_buffer);
 	if (insert_buffer)
 		iio_buffer_activate(indio_dev, insert_buffer);
-
+	dev_info(&indio_dev->dev, "buffer list check");
 	/* If no buffers in list, we are done */
 	if (list_empty(&indio_dev->buffer_list))
 		return 0;

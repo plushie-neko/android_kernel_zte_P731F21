@@ -12,6 +12,7 @@
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
+#include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
@@ -319,6 +320,7 @@ static const struct i2c_algorithm sprd_i2c_algo = {
 static void sprd_i2c_set_clk(struct sprd_i2c *i2c_dev, u32 freq)
 {
 	u32 apb_clk = i2c_dev->src_clk;
+	u32 high = 0, low = 0, div0 = 0, div1 = 0;
 	/*
 	 * From I2C databook, the prescale calculation formula:
 	 * prescale = freq_i2c / (4 * freq_scl) - 1;
@@ -331,19 +333,32 @@ static void sprd_i2c_set_clk(struct sprd_i2c *i2c_dev, u32 freq)
 	 * high = (prescale * 2 * 2) / 5
 	 * low = (prescale * 2 * 3) / 5
 	 */
-	u32 high = ((i2c_dvd << 1) * 2) / 5;
-	u32 low = ((i2c_dvd << 1) * 3) / 5;
-	u32 div0 = I2C_ADDR_DVD0_CALC(high, low);
-	u32 div1 = I2C_ADDR_DVD1_CALC(high, low);
+/*ZTE modify 400K&100K duty 20200827*/
+	if (freq == 400000) {
+		high = ((i2c_dvd << 1) * 31) / 100;
+		low = ((i2c_dvd << 1) * 69) / 100;
+	} else if (freq == 100000) {
+		high = ((i2c_dvd << 1) * 46) / 100;
+		low = ((i2c_dvd << 1) * 54) / 100;
+	} else {
+		high = ((i2c_dvd << 1) * 2) / 5;
+		low = ((i2c_dvd << 1) * 3) / 5;
+	}
+	div0 = I2C_ADDR_DVD0_CALC(high, low);
+	div1 = I2C_ADDR_DVD1_CALC(high, low);
 
 	writel(div0, i2c_dev->base + ADDR_DVD0);
 	writel(div1, i2c_dev->base + ADDR_DVD1);
 
 	/* Start hold timing = hold time(us) * source clock */
 	if (freq == 400000)
-		writel((6 * apb_clk) / 10000000, i2c_dev->base + ADDR_STA0_DVD);
+		writel((18 * apb_clk) / 10000000, i2c_dev->base + ADDR_STA0_DVD);
 	else if (freq == 100000)
-		writel((4 * apb_clk) / 1000000, i2c_dev->base + ADDR_STA0_DVD);
+		writel((12 * apb_clk) / 1000000, i2c_dev->base + ADDR_STA0_DVD);
+
+	else if (freq == 1000000)
+		writel((8 * apb_clk) / 10000000, i2c_dev->base + ADDR_STA0_DVD);
+
 }
 
 static void sprd_i2c_enable(struct sprd_i2c *i2c_dev)
@@ -370,6 +385,11 @@ static irqreturn_t sprd_i2c_isr_thread(int irq, void *dev_id)
 	bool ack = !(readl(i2c_dev->base + I2C_STATUS) & I2C_RX_ACK);
 	u32 i2c_tran;
 
+	bool int_flag = (readl(i2c_dev->base + I2C_STATUS) & I2C_INT);
+
+	if (msg->addr == 0x08 && int_flag)
+		writel(0x68, i2c_dev->base + ADDR_STA0_DVD);
+
 	if (msg->flags & I2C_M_RD)
 		i2c_tran = i2c_dev->count >= I2C_FIFO_FULL_THLD;
 	else
@@ -394,8 +414,13 @@ static irqreturn_t sprd_i2c_isr_thread(int irq, void *dev_id)
 	 * If we did not get one ACK from slave when writing data, we should
 	 * return -EIO to notify users.
 	 */
-	if (!ack)
-		i2c_dev->err = -EIO;
+	if (!ack) {
+		if (msg->addr == 0x08) {
+			writel(0x800, i2c_dev->base + ADDR_STA0_DVD);
+			i2c_dev->err = -EIO;
+		} else
+			i2c_dev->err = -EIO;
+	}
 	else if (msg->flags & I2C_M_RD && i2c_dev->count)
 		sprd_i2c_read_bytes(i2c_dev, i2c_dev->buf, i2c_dev->count);
 
@@ -459,7 +484,7 @@ static int sprd_i2c_clk_init(struct sprd_i2c *i2c_dev)
 		clk_parent = NULL;
 	}
 
-	if (clk_set_parent(clk_i2c, clk_parent))
+	if (!!clk_i2c && !!clk_parent && !clk_set_parent(clk_i2c, clk_parent))
 		i2c_dev->src_clk = clk_get_rate(clk_i2c);
 	else
 		i2c_dev->src_clk = 26000000;
@@ -469,9 +494,10 @@ static int sprd_i2c_clk_init(struct sprd_i2c *i2c_dev)
 
 	i2c_dev->clk = devm_clk_get(i2c_dev->dev, "enable");
 	if (IS_ERR(i2c_dev->clk)) {
-		dev_warn(i2c_dev->dev, "i2c%d can't get the enable clock\n",
-			 i2c_dev->adap.nr);
-		i2c_dev->clk = NULL;
+		if (PTR_ERR(i2c_dev->clk) != -EPROBE_DEFER)
+			dev_err(i2c_dev->dev, "i2c%d can't get the enable clock\n",
+				i2c_dev->adap.nr);
+		return PTR_ERR(i2c_dev->clk);
 	}
 
 	return 0;
@@ -520,11 +546,14 @@ static int sprd_i2c_probe(struct platform_device *pdev)
 	if (!of_property_read_u32(dev->of_node, "clock-frequency", &prop))
 		i2c_dev->bus_freq = prop;
 
-	/* We only support 100k and 400k now, otherwise will return error. */
-	if (i2c_dev->bus_freq != 100000 && i2c_dev->bus_freq != 400000)
+	/* We only support 100k、400k and 1M now, otherwise will return error. */
+	if (i2c_dev->bus_freq != 100000 && i2c_dev->bus_freq != 400000 &&
+		i2c_dev->bus_freq != 1000000)
 		return -EINVAL;
 
-	sprd_i2c_clk_init(i2c_dev);
+	ret = sprd_i2c_clk_init(i2c_dev);
+	if (ret)
+		return ret;
 	platform_set_drvdata(pdev, i2c_dev);
 
 	ret = clk_prepare_enable(i2c_dev->clk);
@@ -641,6 +670,14 @@ static const struct dev_pm_ops sprd_i2c_pm_ops = {
 
 static const struct of_device_id sprd_i2c_of_match[] = {
 	{ .compatible = "sprd,sc9860-i2c", },
+	{ .compatible = "sprd,sharkl5-i2c", },
+	{ .compatible = "sprd,roc1-i2c", },
+	{ .compatible = "sprd,sharkl3-i2c", },
+	{ .compatible = "sprd,orca-i2c", },
+	{ .compatible = "sprd,sharkl5pro-i2c", },
+	{ .compatible = "sprd,sharkle-i2c", },
+	{ .compatible = "sprd,pike2-i2c", },
+	{ .compatible = "sprd,qogirl6-i2c", },
 	{},
 };
 
@@ -654,8 +691,4 @@ static struct platform_driver sprd_i2c_driver = {
 	},
 };
 
-static int sprd_i2c_init(void)
-{
-	return platform_driver_register(&sprd_i2c_driver);
-}
-arch_initcall_sync(sprd_i2c_init);
+module_platform_driver(sprd_i2c_driver);

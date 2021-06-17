@@ -66,6 +66,10 @@ do {									\
 
 #endif /* DUMP_MSGS */
 
+#if defined(CONFIG_USB_MAC)
+#define SC_GET_CONFIGRATION		0x46
+#endif
+
 /* Length of a SCSI Command Data Block */
 #define MAX_COMMAND_SIZE	16
 

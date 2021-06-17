@@ -209,8 +209,16 @@ source "drivers/fpga/Kconfig"
 
 source "drivers/fsi/Kconfig"
 
+source "drivers/cpuhotplug/Kconfig"
+
 source "drivers/tee/Kconfig"
 
 source "drivers/mux/Kconfig"
 
+source "drivers/trusty/Kconfig"
+source "drivers/vendor/common/Kconfig"
+
+source "drivers/vendor/soc/sprd/Kconfig"
+source "drivers/nfc/pn553/Kconfig"
+source "drivers/nfc/pn553-pm/Kconfig"
 endmenu

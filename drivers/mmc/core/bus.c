@@ -89,13 +89,14 @@ mmc_bus_uevent(struct device *dev, struct kobj_uevent_env *env)
 	default:
 		type = NULL;
 	}
-
+	dump_stack();
+	pr_info("bus event report type:%s\n", type);
 	if (type) {
 		retval = add_uevent_var(env, "MMC_TYPE=%s", type);
 		if (retval)
 			return retval;
 	}
-
+	pr_info("bus event report name:%s\n", mmc_card_name(card));
 	retval = add_uevent_var(env, "MMC_NAME=%s", mmc_card_name(card));
 	if (retval)
 		return retval;

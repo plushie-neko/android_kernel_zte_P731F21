@@ -35,6 +35,7 @@ static irqreturn_t mmc_gpio_cd_irqt(int irq, void *dev_id)
 	/* Schedule a card detection after a debounce timeout */
 	struct mmc_host *host = dev_id;
 
+	pr_err("%s: %s: enter\n", mmc_hostname(host), __func__);
 	host->trigger_card_event = true;
 	mmc_detect_change(host, msecs_to_jiffies(200));
 
@@ -79,7 +80,6 @@ int mmc_gpio_get_cd(struct mmc_host *host)
 
 	if (!ctx || !ctx->cd_gpio)
 		return -ENOSYS;
-
 	if (ctx->override_cd_active_level)
 		return !gpiod_get_raw_value_cansleep(ctx->cd_gpio) ^
 			!!(host->caps2 & MMC_CAP2_CD_ACTIVE_HIGH);

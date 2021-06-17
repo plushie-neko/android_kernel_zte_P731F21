@@ -860,4 +860,94 @@ config INPUT_HISI_POWERKEY
 	  To compile this driver as a module, choose M here: the
 	  module will be called hisi_powerkey.
 
+config INPUT_SC27XX_VIBRA
+	tristate "Spreadtrum sc27xx vibrator support"
+	depends on MFD_SC27XX_PMIC || COMPILE_TEST
+	select INPUT_FF_MEMLESS
+	help
+	  This option enables support for Spreadtrum sc27xx vibrator driver.
+
+	  To compile this driver as a module, choose M here. The module will
+	  be called sc27xx_vibra.
+config ZTE_SENSOR_COMMON
+	tristate "sensor common with I2C bus"
+	depends on I2C
+	help
+		Say Y here if you use this
+
+if ZTE_SENSOR_COMMON
+config INPUT_N2DM_I2C
+	tristate "N2DM accelerometer device with I2C bus"
+	depends on I2C
+	default n
+	help
+	  Say Y here if you have a n2dm device on the board and use I2C
+	  communication, else say N.
+
+	  To compile this driver as a module, choose M here.
+
+config INPUT_STK8BAXX_I2C
+	tristate "ST stk8baxx 3-Axid accelerometer device with I2C bus"
+	depends on I2C
+	default n
+	help
+	  Say Y here if you have a stk8baxx device on the board and use I2C
+	  communication, else say N.
+
+	  To compile this driver as a module, choose M here.
+
+# mCube start
+config INPUT_MC3XXX_I2C
+	tristate "mCube mc3xxx 3-Axis accelerometer device with I2C bus"
+	depends on I2C
+	default n
+	help
+	  Say Y here if you have a mc3xxx device on the board and use I2C
+	  communication, else say N.
+
+	  To compile this driver as a module, choose M here.
+# mCube end
+
+config INPUT_KIONIX_ACCEL
+	tristate "mCube kionix 3-Axis accelerometer device with I2C bus"
+	depends on I2C
+	default n
+	help
+	  Say Y here if you have a kionix device on the board and use I2C
+	  communication, else say N.
+
+	  To compile this driver as a module, choose M here.
+
 endif
+
+config INPUT_SX932X
+	tristate "SAR sensor device with I2C bus"
+	depends on I2C
+	default n
+	help
+	  Say Y here if you have a sx932x device on the board and use I2C
+	  communication, else say N.
+
+	  To compile this driver as a module, choose M here.
+
+config INPUT_STK5XXX
+	tristate "SAR sensor stk5xxx device with I2C bus"
+	depends on I2C
+	default n
+	help
+	  Say Y here if you have a stk5xxx device on the board and use I2C
+	  communication, else say N.
+
+	  To compile this driver as a module, choose M here.
+
+config INPUT_SAR_AW96XX
+	tristate "Awinic AW9610X_Sar driver"
+	depends on I2C
+	help
+	  Say Y here if you have Awinic AW9610X_Sar controller
+	  chip in your system.
+	  If unsure, say N.
+	  To compile this driver as a module, choose M here: the
+	  module will be called AW9610X_Sar key.
+endif
+

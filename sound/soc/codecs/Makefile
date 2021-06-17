@@ -474,3 +474,9 @@ obj-$(CONFIG_SND_SOC_DIO2125)	+= snd-soc-dio2125.o
 obj-$(CONFIG_SND_SOC_MAX9877)	+= snd-soc-max9877.o
 obj-$(CONFIG_SND_SOC_MAX98504)	+= snd-soc-max98504.o
 obj-$(CONFIG_SND_SOC_TPA6130A2)	+= snd-soc-tpa6130a2.o
+# for AWINIC AW87359 Smart PA
+obj-$(CONFIG_ZTE_SND_SOC_AW87359) += aw87359/
+# for AWINIC AW88195 Smart PA
+obj-$(CONFIG_ZTE_AW88195_SMART_PA) += aw88195/
+# for AWINIC AW881xx Smart PA
+obj-$(CONFIG_ZTE_AW881XX_SMART_PA) += aw881xx/

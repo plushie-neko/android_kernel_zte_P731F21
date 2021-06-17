@@ -718,6 +718,13 @@ int main(int ac, char **av)
  */
 void xfgets(char *str, int size, FILE *in)
 {
+	char *value = getenv("KCONFIG_AUTO_CONFIG");
+
+	if (value && (strcmp(value, "1") == 0)) {
+		fprintf(stderr, "\nSkip input and use default value.\n");
+		return;
+	}
+
 	if (fgets(str, size, in) == NULL)
 		fprintf(stderr, "\nError in reading or end of file.\n");
 }

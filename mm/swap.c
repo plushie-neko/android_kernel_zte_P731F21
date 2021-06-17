@@ -37,6 +37,9 @@
 
 #include "internal.h"
 
+#include <linux/protect_lru.h>
+#include <trace/events/plru.h>
+
 #define CREATE_TRACE_POINTS
 #include <trace/events/pagemap.h>
 
@@ -65,8 +68,14 @@ static void __page_cache_release(struct page *page)
 		spin_lock_irqsave(zone_lru_lock(zone), flags);
 		lruvec = mem_cgroup_page_lruvec(page, zone->zone_pgdat);
 		VM_BUG_ON_PAGE(!PageLRU(page), page);
+		del_page_from_protect_lru_list(page, lruvec);
 		__ClearPageLRU(page);
+#ifdef CONFIG_UID_PAGELIST
+		del_page_from_lru_list(page, lruvec, page_off_lru(page),
+						PageUIDLRU(page) ? true:false);
+#else
 		del_page_from_lru_list(page, lruvec, page_off_lru(page));
+#endif
 		spin_unlock_irqrestore(zone_lru_lock(zone), flags);
 	}
 	__ClearPageWaiters(page);
@@ -193,6 +202,10 @@ static void pagevec_lru_move_fn(struct pagevec *pvec,
 	struct pglist_data *pgdat = NULL;
 	struct lruvec *lruvec;
 	unsigned long flags = 0;
+	bool lru_head = false;
+#ifdef CONFIG_PROTECT_LRU
+	lru_head = pvec->lru_head;
+#endif
 
 	for (i = 0; i < pagevec_count(pvec); i++) {
 		struct page *page = pvec->pages[i];
@@ -206,7 +219,9 @@ static void pagevec_lru_move_fn(struct pagevec *pvec,
 		}
 
 		lruvec = mem_cgroup_page_lruvec(page, pgdat);
+		del_page_from_protect_lru_list(page, lruvec);
 		(*move_fn)(page, lruvec, arg);
+		add_page_to_protect_lru_list(page, lruvec, lru_head);
 	}
 	if (pgdat)
 		spin_unlock_irqrestore(&pgdat->lru_lock, flags);
@@ -220,7 +235,12 @@ static void pagevec_move_tail_fn(struct page *page, struct lruvec *lruvec,
 	int *pgmoved = arg;
 
 	if (PageLRU(page) && !PageUnevictable(page)) {
+#ifdef CONFIG_UID_PAGELIST
+		del_page_from_lru_list(page, lruvec, page_lru(page),
+						PageUIDLRU(page) ? true:false);
+#else
 		del_page_from_lru_list(page, lruvec, page_lru(page));
+#endif
 		ClearPageActive(page);
 		add_page_to_lru_list_tail(page, lruvec, page_lru(page));
 		(*pgmoved)++;
@@ -235,6 +255,9 @@ static void pagevec_move_tail(struct pagevec *pvec)
 {
 	int pgmoved = 0;
 
+#ifdef CONFIG_PROTECT_LRU
+	pvec->lru_head = false;
+#endif
 	pagevec_lru_move_fn(pvec, pagevec_move_tail_fn, &pgmoved);
 	__count_vm_events(PGROTATED, pgmoved);
 }
@@ -276,14 +299,25 @@ static void __activate_page(struct page *page, struct lruvec *lruvec,
 	if (PageLRU(page) && !PageActive(page) && !PageUnevictable(page)) {
 		int file = page_is_file_cache(page);
 		int lru = page_lru_base_type(page);
-
+#ifdef CONFIG_UID_PAGELIST
+		del_page_from_lru_list(page, lruvec, lru,
+						PageUIDLRU(page) ? true:false);
+#else
 		del_page_from_lru_list(page, lruvec, lru);
+#endif
 		SetPageActive(page);
 		lru += LRU_ACTIVE;
 		add_page_to_lru_list(page, lruvec, lru);
 		trace_mm_lru_activate(page);
 
 		__count_vm_event(PGACTIVATE);
+#ifdef CONFIG_PROTECT_LRU
+		if (PageProtect(page)) {
+			__count_vm_event(PPGACTIVATE);
+			trace_plru_page_activate(_RET_IP_, page,
+						 get_page_protect_num(page));
+		}
+#endif
 		update_page_reclaim_stat(lruvec, file, 1);
 	}
 }
@@ -293,6 +327,9 @@ static void activate_page_drain(int cpu)
 {
 	struct pagevec *pvec = &per_cpu(activate_page_pvecs, cpu);
 
+#ifdef CONFIG_PROTECT_LRU
+	pvec->lru_head = true;
+#endif
 	if (pagevec_count(pvec))
 		pagevec_lru_move_fn(pvec, __activate_page, NULL);
 }
@@ -309,8 +346,12 @@ void activate_page(struct page *page)
 		struct pagevec *pvec = &get_cpu_var(activate_page_pvecs);
 
 		get_page(page);
+#ifdef CONFIG_PROTECT_LRU
+		pvec->lru_head = true;
+#endif
 		if (!pagevec_add(pvec, page) || PageCompound(page))
 			pagevec_lru_move_fn(pvec, __activate_page, NULL);
+
 		put_cpu_var(activate_page_pvecs);
 	}
 }
@@ -405,6 +446,10 @@ static void __lru_cache_add(struct page *page)
 	struct pagevec *pvec = &get_cpu_var(lru_add_pvec);
 
 	get_page(page);
+
+#ifdef CONFIG_PROTECT_LRU
+	protect_lru_set_from_process(page);
+#endif
 	if (!pagevec_add(pvec, page) || PageCompound(page))
 		__pagevec_lru_add(pvec);
 	put_cpu_var(lru_add_pvec);
@@ -479,12 +524,12 @@ void add_page_to_unevictable_list(struct page *page)
  * directly back onto it's zone's unevictable list, it does NOT use a
  * per cpu pagevec.
  */
-void lru_cache_add_active_or_unevictable(struct page *page,
-					 struct vm_area_struct *vma)
+void __lru_cache_add_active_or_unevictable(struct page *page,
+					 unsigned long vma_flags)
 {
 	VM_BUG_ON_PAGE(PageLRU(page), page);
 
-	if (likely((vma->vm_flags & (VM_LOCKED | VM_SPECIAL)) != VM_LOCKED)) {
+	if (likely((vma_flags & (VM_LOCKED | VM_SPECIAL)) != VM_LOCKED)) {
 		SetPageActive(page);
 		lru_cache_add(page);
 		return;
@@ -536,6 +581,9 @@ static void lru_deactivate_file_fn(struct page *page, struct lruvec *lruvec,
 	if (PageUnevictable(page))
 		return;
 
+	if (PageProtect(page))
+		return;
+
 	/* Some processes are using the page */
 	if (page_mapped(page))
 		return;
@@ -543,8 +591,12 @@ static void lru_deactivate_file_fn(struct page *page, struct lruvec *lruvec,
 	active = PageActive(page);
 	file = page_is_file_cache(page);
 	lru = page_lru_base_type(page);
-
+#ifdef CONFIG_UID_PAGELIST
+	del_page_from_lru_list(page, lruvec, lru + active,
+					PageUIDLRU(page) ? true:false);
+#else
 	del_page_from_lru_list(page, lruvec, lru + active);
+#endif
 	ClearPageActive(page);
 	ClearPageReferenced(page);
 	add_page_to_lru_list(page, lruvec, lru);
@@ -577,9 +629,13 @@ static void lru_lazyfree_fn(struct page *page, struct lruvec *lruvec,
 	if (PageLRU(page) && PageAnon(page) && PageSwapBacked(page) &&
 	    !PageSwapCache(page) && !PageUnevictable(page)) {
 		bool active = PageActive(page);
-
+#ifdef CONFIG_UID_PAGELIST
+		del_page_from_lru_list(page, lruvec, LRU_INACTIVE_ANON + active,
+					PageUIDLRU(page) ? true:false);
+#else
 		del_page_from_lru_list(page, lruvec,
 				       LRU_INACTIVE_ANON + active);
+#endif
 		ClearPageActive(page);
 		ClearPageReferenced(page);
 		/*
@@ -619,10 +675,16 @@ void lru_add_drain_cpu(int cpu)
 	}
 
 	pvec = &per_cpu(lru_deactivate_file_pvecs, cpu);
+#ifdef CONFIG_PROTECT_LRU
+	pvec->lru_head = true;
+#endif
 	if (pagevec_count(pvec))
 		pagevec_lru_move_fn(pvec, lru_deactivate_file_fn, NULL);
 
 	pvec = &per_cpu(lru_lazyfree_pvecs, cpu);
+#ifdef CONFIG_PROTECT_LRU
+	pvec->lru_head = true;
+#endif
 	if (pagevec_count(pvec))
 		pagevec_lru_move_fn(pvec, lru_lazyfree_fn, NULL);
 
@@ -648,7 +710,9 @@ void deactivate_file_page(struct page *page)
 
 	if (likely(get_page_unless_zero(page))) {
 		struct pagevec *pvec = &get_cpu_var(lru_deactivate_file_pvecs);
-
+#ifdef CONFIG_PROTECT_LRU
+		pvec->lru_head = true;
+#endif
 		if (!pagevec_add(pvec, page) || PageCompound(page))
 			pagevec_lru_move_fn(pvec, lru_deactivate_file_fn, NULL);
 		put_cpu_var(lru_deactivate_file_pvecs);
@@ -669,6 +733,9 @@ void mark_page_lazyfree(struct page *page)
 		struct pagevec *pvec = &get_cpu_var(lru_lazyfree_pvecs);
 
 		get_page(page);
+#ifdef CONFIG_PROTECT_LRU
+		pvec->lru_head = true;
+#endif
 		if (!pagevec_add(pvec, page) || PageCompound(page))
 			pagevec_lru_move_fn(pvec, lru_lazyfree_fn, NULL);
 		put_cpu_var(lru_lazyfree_pvecs);
@@ -803,8 +870,14 @@ void release_pages(struct page **pages, int nr, bool cold)
 
 			lruvec = mem_cgroup_page_lruvec(page, locked_pgdat);
 			VM_BUG_ON_PAGE(!PageLRU(page), page);
+			del_page_from_protect_lru_list(page, lruvec);
 			__ClearPageLRU(page);
+#ifdef CONFIG_UID_PAGELIST
+			del_page_from_lru_list(page, lruvec, page_off_lru(page),
+						PageUIDLRU(page) ? true:false);
+#else
 			del_page_from_lru_list(page, lruvec, page_off_lru(page));
+#endif
 		}
 
 		/* Clear Active bit in case of parallel mark_page_accessed */
@@ -879,7 +952,37 @@ void lru_add_page_tail(struct page *page, struct page *page_tail,
 		update_page_reclaim_stat(lruvec, file, PageActive(page_tail));
 }
 #endif /* CONFIG_TRANSPARENT_HUGEPAGE */
+#ifdef CONFIG_UID_PAGELIST
+void uid_cache_add(struct page *page)
+{
+	struct uid_node *uid_nd;
+	unsigned long flag;
+	struct lruvec *lruvec;
+	struct pglist_data *pgdat = page_pgdat(page);
+	uid_t uid = __task_cred(current)->user->uid.val;
 
+	VM_BUG_ON_PAGE(PageActive(page) && PageUnevictable(page), page);
+	VM_BUG_ON_PAGE(PageLRU(page), page);
+	VM_BUG_ON_PAGE(PageUIDLRU(page), page);
+
+	lruvec = mem_cgroup_page_lruvec(page, pgdat);
+	get_page(page);
+	spin_lock_irqsave(&pgdat->lru_lock, flag);
+	SetPageLRU(page);
+	SetPageUIDLRU(page);
+	uid_nd = find_uid_node(uid, lruvec);
+	if (uid_nd == NULL) {
+		if (lruvec->uid_hash == NULL)
+			lruvec->uid_hash = alloc_uid_hash_table();
+		uid_nd = insert_uid_node(lruvec->uid_hash, uid);
+	}
+	list_add(&page->lru, &uid_nd->page_cache_list);
+	mod_zone_page_state(page_zone(page), NR_ZONE_UID_PAGES,
+					hpage_nr_pages(page));
+	spin_unlock_irqrestore(&pgdat->lru_lock, flag);
+	put_page(page);
+}
+#endif
 static void __pagevec_lru_add_fn(struct page *page, struct lruvec *lruvec,
 				 void *arg)
 {
@@ -901,6 +1004,9 @@ static void __pagevec_lru_add_fn(struct page *page, struct lruvec *lruvec,
  */
 void __pagevec_lru_add(struct pagevec *pvec)
 {
+#ifdef CONFIG_PROTECT_LRU
+	pvec->lru_head = true;
+#endif
 	pagevec_lru_move_fn(pvec, __pagevec_lru_add_fn, NULL);
 }
 EXPORT_SYMBOL(__pagevec_lru_add);
