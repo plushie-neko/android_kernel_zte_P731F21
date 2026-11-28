@@ -784,9 +784,23 @@ static int32_t _dcam_path_set_next_frm(enum dcam_path_index path_index,
 		return -1;
 	}
 
-	if (frame.pfinfo.dev == NULL || pfiommu_get_addr(&frame.pfinfo)) {
+	if (frame.pfinfo.dev == NULL) {
 		pr_err("get frame address failed: %p\n", frame.pfinfo.dev);
 		return -1;
+	}
+
+	if (frame.pfinfo.mfd[0] == reserved_frame->pfinfo.mfd[0]) {
+		if (pfiommu_get_single_page_addr(&frame.pfinfo)) {
+			pr_err("get single page reserved addr failed: mfd 0x%x\n",
+			       frame.pfinfo.mfd[0]);
+			return -1;
+		}
+	} else {
+		if (pfiommu_get_addr(&frame.pfinfo)) {
+			pr_err("get frame address failed: %p\n",
+			       frame.pfinfo.dev);
+			return -1;
+		}
 	}
 
 	if (frame.pfinfo.iova[0] == 0) {
