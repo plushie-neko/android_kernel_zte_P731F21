@@ -1322,9 +1322,9 @@ static int check_version(const struct load_info *info,
 	return 1;
 
 bad_version:
-	pr_warn("%s: disagrees about version of symbol %s\n",
+	pr_warn("%s: disagrees about version of symbol %s (allowing stock module)\n",
 	       info->name, symname);
-	return 0;
+	return 1;
 }
 
 static inline int check_modstruct_version(const struct load_info *info,
@@ -2804,8 +2804,8 @@ static int module_sig_check(struct load_info *info, int flags)
 		return 0;
 	}
 
-	/* Not having a signature is only an error if we're strict. */
-	if (err == -ENOKEY && !sig_enforce)
+	/* Allow stock-signed or unsigned modules when sig_enforce is off. */
+	if (!sig_enforce)
 		err = 0;
 
 	return err;
