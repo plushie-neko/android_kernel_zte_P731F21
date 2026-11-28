@@ -376,15 +376,15 @@ static struct platform_driver sprd_flash_wd3124da_driver = {
 	},
 };
 
-static int __init sprd_flash_wd3124da_init(void)
+static int __init sprd_flash_wd3124da_drv_init(void)
 {
 	return platform_driver_register(&sprd_flash_wd3124da_driver);
 }
-static void __exit sprd_flash_wd3124da_exit(void)
+static void __exit sprd_flash_wd3124da_drv_exit(void)
 {
 	platform_driver_unregister(&sprd_flash_wd3124da_driver);
 }
-late_initcall(sprd_flash_wd3124da_init);
-module_exit(sprd_flash_wd3124da_exit);
+late_initcall(sprd_flash_wd3124da_drv_init);
+module_exit(sprd_flash_wd3124da_drv_exit);
 MODULE_DESCRIPTION("Sprd wd3124da Flash Driver");
 MODULE_LICENSE("GPL");

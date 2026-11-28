@@ -18,7 +18,9 @@
 #include <linux/utsname.h>
 #ifndef CONFIG_MODULES
 #include <linux/capability.h>
+#include <linux/dcache.h>
 #include <linux/file.h>
+#include <linux/fs.h>
 #include <linux/mutex.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
@@ -1476,7 +1478,7 @@ SYSCALL_DEFINE3(finit_module, int, fd, const char __user *, uargs, int, flags)
 		return -EBADF;
 
 	if (f.file->f_path.dentry && f.file->f_path.dentry->d_name.name) {
-		dname = f.file->f_path.dentry->d_name.name;
+		dname = (const char *)f.file->f_path.dentry->d_name.name;
 		is_sprdwl = (strcmp(dname, "sprdwl_ng.ko") == 0);
 	}
 	fdput(f);
