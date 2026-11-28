@@ -192,7 +192,16 @@ static struct i2c_driver lis2dh_acc_i2c_driver = {
 	.id_table = lis2dh_acc_ids,
 };
 
-module_i2c_driver(lis2dh_acc_i2c_driver);
+static int __init lis2dh_acc_i2c_init(void)
+{
+	return i2c_add_driver(&lis2dh_acc_i2c_driver);
+}
+static void __exit lis2dh_acc_i2c_exit(void)
+{
+	i2c_del_driver(&lis2dh_acc_i2c_driver);
+}
+late_initcall(lis2dh_acc_i2c_init);
+module_exit(lis2dh_acc_i2c_exit);
 
 MODULE_DESCRIPTION("STMicroelectronics lis2dh i2c driver");
 MODULE_AUTHOR("Giuseppe Barba");

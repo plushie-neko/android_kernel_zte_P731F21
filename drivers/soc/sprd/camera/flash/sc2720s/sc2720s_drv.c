@@ -394,6 +394,15 @@ static struct platform_driver sprd_flash_sc2720s_drvier = {
 	},
 };
 
-module_platform_driver(sprd_flash_sc2720s_drvier);
+static int __init sprd_flash_sc2720s_init(void)
+{
+	return platform_driver_register(&sprd_flash_sc2720s_drvier);
+}
+static void __exit sprd_flash_sc2720s_exit(void)
+{
+	platform_driver_unregister(&sprd_flash_sc2720s_drvier);
+}
+late_initcall(sprd_flash_sc2720s_init);
+module_exit(sprd_flash_sc2720s_exit);
 MODULE_DESCRIPTION("Sprd Sc2720s Flash Driver");
 MODULE_LICENSE("GPL");

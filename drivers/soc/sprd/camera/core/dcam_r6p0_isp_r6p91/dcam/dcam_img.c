@@ -4100,7 +4100,16 @@ static struct platform_driver sprd_img_driver = {
 		},
 };
 
-module_platform_driver(sprd_img_driver);
+static int __init sprd_img_driver_init(void)
+{
+	return platform_driver_register(&sprd_img_driver);
+}
+static void __exit sprd_img_driver_exit(void)
+{
+	platform_driver_unregister(&sprd_img_driver);
+}
+late_initcall(sprd_img_driver_init);
+module_exit(sprd_img_driver_exit);
 
 MODULE_DESCRIPTION("DCAM Driver");
 MODULE_AUTHOR("Multimedia_Camera@Spreadtrum");

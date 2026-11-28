@@ -16,6 +16,15 @@
  */
 
 #include <linux/utsname.h>
+#ifndef CONFIG_MODULES
+#include <linux/capability.h>
+#include <linux/file.h>
+#include <linux/mutex.h>
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
+#include <linux/syscalls.h>
+#include <linux/uaccess.h>
+#endif
 #include "sprdwl.h"
 #include "wapi.h"
 #include "npi.h"
@@ -1316,6 +1325,10 @@ int sprdwl_core_deinit(struct sprdwl_priv *priv)
 	return 0;
 }
 
+#ifndef CONFIG_MODULES
+static atomic_t sprdwl_builtin_probed = ATOMIC_INIT(0);
+#endif
+
 static int sprdwl_probe(struct platform_device *pdev)
 {
 	struct sprdwl_intf *intf;
@@ -1344,6 +1357,9 @@ static int sprdwl_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_core_init;
 
+#ifndef CONFIG_MODULES
+	atomic_set(&sprdwl_builtin_probed, 1);
+#endif
 	return 0;
 err_core_init:
 	sprdwl_intf_deinit(intf);
@@ -1366,6 +1382,9 @@ static int sprdwl_remove(struct platform_device *pdev)
 	sprdwl_core_free(priv);
 	sprdwl_intf_deinit(intf);
 	sprdwl_intf_free(intf);
+#ifndef CONFIG_MODULES
+	atomic_set(&sprdwl_builtin_probed, 0);
+#endif
 	pr_info("%s:remove ok\n", __func__);
 
 	return 0;
@@ -1391,7 +1410,130 @@ static struct platform_driver sprdwl_driver = {
 	},
 };
 
+#ifdef CONFIG_MODULES
 module_platform_driver(sprdwl_driver);
+#else
+/*
+ * Built-in (CONFIG_MODULES=n) lifecycle bridge for stock Android libwifi-hal:
+ * sprdwl_probe() calls start_marlin(WCN_MARLIN_WIFI), which loads WCN CP2
+ * firmware from userspace /dev/block/.../by-name/wcnmodem and must not run
+ * during early kernel initcalls. Stock libwifi-hal toggles Wi-Fi power via
+ * finit_module("sprdwl_ng.ko"), delete_module("sprdwl_ng"), and /proc/modules.
+ * No external .ko binary is ever loaded; only the built-in =y driver is bound.
+ */
+static DEFINE_MUTEX(sprdwl_builtin_lock);
+static bool sprdwl_builtin_loaded;
+
+static int sprdwl_builtin_load(void)
+{
+	int ret;
+
+	mutex_lock(&sprdwl_builtin_lock);
+	if (sprdwl_builtin_loaded) {
+		mutex_unlock(&sprdwl_builtin_lock);
+		return 0;
+	}
+	atomic_set(&sprdwl_builtin_probed, 0);
+	ret = platform_driver_register(&sprdwl_driver);
+	if (ret) {
+		mutex_unlock(&sprdwl_builtin_lock);
+		return ret;
+	}
+	if (!atomic_read(&sprdwl_builtin_probed)) {
+		platform_driver_unregister(&sprdwl_driver);
+		mutex_unlock(&sprdwl_builtin_lock);
+		return -ENODEV;
+	}
+	WRITE_ONCE(sprdwl_builtin_loaded, true);
+	mutex_unlock(&sprdwl_builtin_lock);
+	pr_info("sprdwl_ng: built-in driver activated\n");
+	return 0;
+}
+
+static int sprdwl_builtin_unload(void)
+{
+	mutex_lock(&sprdwl_builtin_lock);
+	if (sprdwl_builtin_loaded) {
+		platform_driver_unregister(&sprdwl_driver);
+		WRITE_ONCE(sprdwl_builtin_loaded, false);
+		pr_info("sprdwl_ng: built-in driver deactivated\n");
+	}
+	mutex_unlock(&sprdwl_builtin_lock);
+	return 0;
+}
+
+SYSCALL_DEFINE3(finit_module, int, fd, const char __user *, uargs, int, flags)
+{
+	struct fd f;
+	const char *dname;
+	bool is_sprdwl = false;
+
+	if (!capable(CAP_SYS_MODULE))
+		return -EPERM;
+
+	f = fdget(fd);
+	if (!f.file)
+		return -EBADF;
+
+	if (f.file->f_path.dentry && f.file->f_path.dentry->d_name.name) {
+		dname = f.file->f_path.dentry->d_name.name;
+		is_sprdwl = (strcmp(dname, "sprdwl_ng.ko") == 0);
+	}
+	fdput(f);
+
+	if (is_sprdwl)
+		return sprdwl_builtin_load();
+
+	return -ENOSYS;
+}
+
+SYSCALL_DEFINE2(delete_module, const char __user *, name_user,
+		unsigned int, flags)
+{
+	char name[64];
+	long len;
+
+	if (!capable(CAP_SYS_MODULE))
+		return -EPERM;
+
+	len = strncpy_from_user(name, name_user, sizeof(name) - 1);
+	if (len < 0)
+		return -EFAULT;
+	name[sizeof(name) - 1] = '\0';
+
+	if (strcmp(name, "sprdwl_ng") == 0)
+		return sprdwl_builtin_unload();
+
+	return -ENOSYS;
+}
+
+static int sprdwl_proc_modules_show(struct seq_file *m, void *v)
+{
+	if (READ_ONCE(sprdwl_builtin_loaded))
+		seq_puts(m, "sprdwl_ng 0 0 - Live 0x00000000\n");
+	return 0;
+}
+
+static int sprdwl_proc_modules_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, sprdwl_proc_modules_show, NULL);
+}
+
+static const struct file_operations sprdwl_proc_modules_fops = {
+	.open = sprdwl_proc_modules_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
+static int __init sprdwl_builtin_init(void)
+{
+	if (!proc_create("modules", 0444, NULL, &sprdwl_proc_modules_fops))
+		pr_err("sprdwl_ng: failed to create /proc/modules shim\n");
+	return 0;
+}
+late_initcall(sprdwl_builtin_init);
+#endif
 
 MODULE_DESCRIPTION("Spreadtrum Wireless LAN Driver");
 MODULE_AUTHOR("Spreadtrum WCN Division");
