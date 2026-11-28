@@ -223,6 +223,9 @@ int sprd_flash_get_info(uint8_t flash_idx, uint8_t led_idx,
 	int ret = 0;
 	struct flash_device *flash_dev = s_flash_dev;
 
+	if (!flash_dev)
+		return -ENODEV;
+
 	pr_info("flash_idx 0x%x led_idx %d\n", flash_idx, led_idx);
 
 	ret = flash_get_flash_info(flash_dev,
@@ -239,6 +242,9 @@ int sprd_flash_ctrl(struct sprd_img_set_flash *set_flash)
 	int status = FLASH_STATUS_MAX;
 	unsigned int led_index = 0;
 	struct flash_device *flash_dev = s_flash_dev;
+
+	if (!flash_dev)
+		return -ENODEV;
 
 	if (set_flash->led0_ctrl) {
 		led_index |= 1;
@@ -596,7 +602,7 @@ static void __exit flash_exit(void)
 	platform_driver_unregister(&sprd_flash_drvier);
 }
 
-subsys_initcall(flash_init);
+device_initcall(flash_init);
 module_exit(flash_exit);
 MODULE_DESCRIPTION("Sprd Flash Driver");
 MODULE_LICENSE("GPL");
