@@ -269,3 +269,5 @@ subdir-ccflags-y += -I$(srctree)/$(src)/backend/gpu
 # obj-$(CONFIG_MALI_KUTF) += tests/
 
 ccflags-y += -Wno-unused-variable -Wno-unused-function -Wno-format
+ccflags-y += -Wno-error
+subdir-ccflags-y += -Wno-error

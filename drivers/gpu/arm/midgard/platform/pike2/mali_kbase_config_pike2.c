@@ -507,7 +507,6 @@ static int get_cpu_target_voltage(void)
 	u32 target_voltage = 0;
 
 	regmap_read(gpu_dfs_ctx.cpu_target_reg.regmap_ptr, gpu_dfs_ctx.cpu_target_reg.args[0], &target_voltage);
-	target_voltage = target_voltage;
 	KBASE_DEBUG_PRINT(4, "GPU_DVFS get_cpu_target_voltage target_voltage=%d \n",target_voltage);
 
 	return (target_voltage);
