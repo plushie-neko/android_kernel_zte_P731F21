@@ -90,3 +90,5 @@ obj-$(CONFIG_INPUT_MC3XXX_I2C)+= mc3xxx.o
 obj-$(CONFIG_INPUT_KIONIX_ACCEL)+= kionix_accel.o
 obj-$(CONFIG_INPUT_STK5XXX) += stk5xxx.o
 obj-$(CONFIG_INPUT_SAR_AW96XX) += aw_bin_parse.o aw9610x.o
+obj-$(CONFIG_INPUT_SPRD_LTR558ALS)	+= sprd/ltr_558als/
+obj-$(CONFIG_INPUT_SPRD_LIS2DH)		+= sprd/lis2dh/
