@@ -15,20 +15,10 @@ jobs:
     timeout-minutes: 90
 
     steps:
-      - name: Checkout Kernel & BakaSU Submodule
+      - name: Checkout Kernel (with Vendored BakaSU)
         uses: actions/checkout@v4
         with:
-          submodules: recursive
           fetch-depth: 1
-
-      - name: Ensure BakaSU Full History & Apply ARM32 4.14 Compat Patch
-        run: |
-          if [ -f KernelSU/.git ] || [ -d KernelSU/.git ]; then
-            git -C KernelSU fetch --unshallow 2>/dev/null || true
-          fi
-          git -C KernelSU apply ../patches/bakasu-arm32-4.14.patch
-          git -C KernelSU -c user.name="CI" -c user.email="ci@users.noreply.github.com" \
-            commit -am "arm32: fix 4.14 non-LPAE pmd_pfn and fstat64 buffer size"
 
       - name: Install Host Dependencies & ARM32 Cross Binutils
         run: |
