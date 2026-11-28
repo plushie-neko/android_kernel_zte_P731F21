@@ -18,6 +18,7 @@ ifeq ($(wildcard /usr/include/yaml.h),)
 HOST_EXTRACFLAGS += -DNO_YAML
 else
 dtc-objs	+= yamltree.o
+HOSTLOADLIBES_dtc	:= -lyaml
 HOSTLDLIBS_dtc	:= -lyaml
 endif
 
