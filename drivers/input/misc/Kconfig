@@ -949,5 +949,15 @@ config INPUT_SAR_AW96XX
 	  If unsure, say N.
 	  To compile this driver as a module, choose M here: the
 	  module will be called AW9610X_Sar key.
-endif
 
+config INPUT_SPRD_LTR558ALS
+	bool "Unisoc LTR558ALS Proximity & Ambient Light Sensor (built-in)"
+	depends on I2C
+	default y
+
+config INPUT_SPRD_LIS2DH
+	bool "STMicroelectronics LIS2DH I2C Accelerometer (built-in)"
+	depends on I2C
+	default y
+
+endif
