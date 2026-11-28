@@ -1,0 +1,116 @@
+name: Build Kernel 4.14.193 + BakaSU (ZTE Blade L9 - P731F21)
+
+on:
+  workflow_dispatch:
+    inputs:
+      defconfig:
+        description: "Kernel defconfig name"
+        required: true
+        default: "zte_p731f21_bakasu_defconfig"
+
+jobs:
+  build:
+    name: Build ARM32 Kernel + BakaSU
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout Kernel & BakaSU Submodule
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Ensure BakaSU Full History & Apply ARM32 4.14 Compat Patch
+        run: |
+          if [ -f KernelSU/.git ] || [ -d KernelSU/.git ]; then
+            git -C KernelSU fetch --unshallow 2>/dev/null || true
+          fi
+          git -C KernelSU apply ../patches/bakasu-arm32-4.14.patch
+          git -C KernelSU -c user.name="CI" -c user.email="ci@users.noreply.github.com" \
+            commit -am "arm32: fix 4.14 non-LPAE pmd_pfn and fstat64 buffer size"
+
+      - name: Install Host Dependencies & ARM32 Cross Binutils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential cpio curl flex \
+            gcc-arm-linux-gnueabi g++-arm-linux-gnueabi binutils-arm-linux-gnueabi \
+            git libelf-dev libssl-dev python3 python-is-python3 xz-utils zip
+
+      - name: Download AOSP Android 11 Clang (r383902b)
+        run: |
+          mkdir -p "$HOME/clang"
+          curl -sSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android11-release/clang-r383902b.tar.gz" \
+            | tar -xz -C "$HOME/clang"
+          "$HOME/clang/bin/clang" --version
+
+      - name: Build Kernel Image (ARM32 + BakaSU)
+        run: |
+          export PATH="$HOME/clang/bin:$PATH"
+          export ARCH=arm
+          export SUBARCH=arm
+          export KBUILD_BUILD_USER="plushie-neko"
+          export KBUILD_BUILD_HOST="github-actions"
+
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm
+            CC=clang
+            CLANG_TRIPLE=arm-linux-gnueabi-
+            CROSS_COMPILE=arm-linux-gnueabi-
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            LD=ld.lld
+          )
+
+          # Keep CONFIG_MODULE_SIG=y so struct module ABI (bool sig_ok) matches stock socko_a modules,
+          # while disabling MODULE_SIG_FORCE / MODULE_SIG_ALL so stock-signed .ko files load cleanly.
+          make "${MAKE_ARGS[@]}" "${{ inputs.defconfig || 'zte_p731f21_bakasu_defconfig' }}"
+          scripts/config --file out/.config \
+            -e KSU \
+            -e KSU_MANUAL_HOOK \
+            -e KSU_MANUAL_HOOK_AUTO_SETUID_HOOK \
+            -e KSU_MANUAL_HOOK_AUTO_INITRC_HOOK \
+            -e KSU_MANUAL_HOOK_AUTO_INPUT_HOOK \
+            -e KALLSYMS_ALL \
+            -e RD_LZMA \
+            -e RD_XZ \
+            -e RD_LZ4 \
+            -e MODULE_SIG \
+            -d MODULE_SIG_FORCE \
+            -d MODULE_SIG_ALL \
+            -e MODULE_SIG_SHA512 \
+            --set-str MODULE_SIG_HASH "sha512" \
+            -e MODVERSIONS
+          make "${MAKE_ARGS[@]}" olddefconfig
+          grep -E "^CONFIG_(KSU|KALLSYMS|MODVERSIONS|MODULE_SIG|LOCALVERSION)" out/.config
+
+          make "${MAKE_ARGS[@]}" -j"$(nproc)" Image zImage dtbs
+
+          echo "=== Verifying kernel release, vermagic & module_layout CRC ==="
+          cat out/include/generated/utsrelease.h
+          cat out/include/generated/compile.h
+          grep -w module_layout out/Module.symvers || true
+          ls -lh out/arch/arm/boot/Image out/arch/arm/boot/zImage
+
+      - name: Collect Artifacts
+        run: |
+          mkdir -p artifacts
+          cp out/arch/arm/boot/Image artifacts/Image
+          cp out/arch/arm/boot/zImage artifacts/zImage
+          cp out/.config artifacts/kernel.config
+          cp scripts/repack_boot.py artifacts/repack_boot.py
+          cp out/arch/arm/boot/dts/sp7731e.dtb artifacts/ 2>/dev/null || true
+          (cd artifacts && sha256sum * > SHA256SUMS.txt)
+          ls -lh artifacts/
+
+      - name: Upload Kernel Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kernel-4.14.193-BakaSU-ZTE-Blade-L9-P731F21
+          path: artifacts/
+          retention-days: 30
