@@ -55,3 +55,5 @@ source "drivers/soc/sprd/debug/Kconfig"
 source "drivers/soc/sprd/performance/Kconfig"
 source "drivers/soc/sprd/pub/Kconfig"
 source "drivers/soc/sprd/fsa4480/Kconfig"
+
+source "drivers/soc/sprd/wcn/Kconfig"

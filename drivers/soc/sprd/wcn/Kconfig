@@ -1,0 +1,21 @@
+menuconfig SPRD_WCN_DRIVERS
+	bool "Unisoc SC7731E (pike2) WCN Built-in Drivers"
+	depends on ARCH_SPRD
+	default y
+
+if SPRD_WCN_DRIVERS
+
+config SPRD_WCN_WLAN_SC2332
+	bool "Unisoc sc2332 Wi-Fi (sprdwl_ng) driver"
+	depends on CFG80211
+	default y
+
+config SPRD_WCN_BT_SIPC
+	bool "Unisoc Marlin2 SIPC Bluetooth TTY (sprdbt_tty) driver"
+	default y
+
+config SPRD_WCN_FM_SIPC
+	bool "Unisoc SIPC FM Radio (sprd_fm) driver"
+	default y
+
+endif # SPRD_WCN_DRIVERS
