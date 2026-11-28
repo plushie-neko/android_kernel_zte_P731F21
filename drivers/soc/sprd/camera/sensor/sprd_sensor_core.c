@@ -818,7 +818,7 @@ int sprd_sensor_malloc(struct sprd_sensor_mem_tag *mem_ptr, unsigned int size)
 	return ret;
 }
 
-module_init(sprd_sensor_core_module_init);
+late_initcall(sprd_sensor_core_module_init);
 module_exit(sprd_sensor_core_module_exit);
 MODULE_DESCRIPTION("Spreadtrum Camera Sensor Driver");
 MODULE_LICENSE("GPL");

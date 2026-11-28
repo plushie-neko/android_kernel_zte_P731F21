@@ -17,7 +17,7 @@
 #include "wcn_procfs.h"
 #include "../include/wcn_dbg.h"
 
-static struct mutex marlin_lock;
+static DEFINE_MUTEX(marlin_lock);
 static struct wifi_calibration wifi_data;
 
 static char gnss_firmware_parent_path[FIRMWARE_FILEPATHNAME_LENGTH_MAX];

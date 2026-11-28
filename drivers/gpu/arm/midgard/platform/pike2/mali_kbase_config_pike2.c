@@ -148,38 +148,48 @@ static void gpu_freq_list_show(char* buf)
 	}
 }
 
-static inline void mali_freq_init(struct device *dev)
+static inline int mali_freq_init(struct device *dev)
 {
 #ifdef CONFIG_OF
 	int i = 0, clk_cnt = 0;
 
 	gpu_dfs_ctx.top_reg.regmap_ptr = syscon_regmap_lookup_by_name(dev->of_node,"top_force_shutdown");
-	KBASE_DEBUG_ASSERT(gpu_dfs_ctx.top_reg.regmap_ptr);
+	if (IS_ERR_OR_NULL(gpu_dfs_ctx.top_reg.regmap_ptr))
+		return -EPROBE_DEFER;
 	syscon_get_args_by_name(dev->of_node,"top_force_shutdown", 2, (uint32_t *)gpu_dfs_ctx.top_reg.args);
 
 	gpu_dfs_ctx.gpu_target_reg.regmap_ptr = syscon_regmap_lookup_by_name(dev->of_node,"gpu_target_volt");
-	KBASE_DEBUG_ASSERT(gpu_dfs_ctx.gpu_target_reg.regmap_ptr);
+	if (IS_ERR_OR_NULL(gpu_dfs_ctx.gpu_target_reg.regmap_ptr))
+		return -EPROBE_DEFER;
 	syscon_get_args_by_name(dev->of_node,"gpu_target_volt", 2, (uint32_t *)gpu_dfs_ctx.gpu_target_reg.args);
 
 	gpu_dfs_ctx.cpu_target_reg.regmap_ptr = syscon_regmap_lookup_by_name(dev->of_node,"cpu_target_volt");
-	KBASE_DEBUG_ASSERT(gpu_dfs_ctx.cpu_target_reg.regmap_ptr);
+	if (IS_ERR_OR_NULL(gpu_dfs_ctx.cpu_target_reg.regmap_ptr))
+		return -EPROBE_DEFER;
 	syscon_get_args_by_name(dev->of_node,"cpu_target_volt", 2, (uint32_t *)gpu_dfs_ctx.cpu_target_reg.args);
 
 	gpu_dfs_ctx.gpu_clock_i = of_clk_get(dev->of_node, 0);
 	gpu_dfs_ctx.gpu_clock = of_clk_get(dev->of_node, 1);
-	KBASE_DEBUG_ASSERT(gpu_dfs_ctx.gpu_clock_i);
-	KBASE_DEBUG_ASSERT(gpu_dfs_ctx.gpu_clock);
+	if (IS_ERR_OR_NULL(gpu_dfs_ctx.gpu_clock_i) || IS_ERR_OR_NULL(gpu_dfs_ctx.gpu_clock))
+		return -EPROBE_DEFER;
 
 	clk_cnt = of_clk_get_parent_count(dev->of_node);
+	if (clk_cnt <= DTS_CLK_OFFSET)
+		return -EPROBE_DEFER;
 	gpu_dfs_ctx.gpu_clk_num = clk_cnt - DTS_CLK_OFFSET;
 
 	gpu_dfs_ctx.gpu_clk_src = vmalloc(sizeof(struct clk*) * gpu_dfs_ctx.gpu_clk_num);
-	KBASE_DEBUG_ASSERT(gpu_dfs_ctx.gpu_clk_src);
+	if (!gpu_dfs_ctx.gpu_clk_src)
+		return -ENOMEM;
 
 	for (i = 0; i < gpu_dfs_ctx.gpu_clk_num; i++)
 	{
 		gpu_dfs_ctx.gpu_clk_src[i] = of_clk_get(dev->of_node, i+DTS_CLK_OFFSET);
-		KBASE_DEBUG_ASSERT(gpu_dfs_ctx.gpu_clk_src[i]);
+		if (IS_ERR_OR_NULL(gpu_dfs_ctx.gpu_clk_src[i])) {
+			vfree(gpu_dfs_ctx.gpu_clk_src);
+			gpu_dfs_ctx.gpu_clk_src = NULL;
+			return -EPROBE_DEFER;
+		}
 	}
 
 	gpu_dfs_ctx.freq_list_len = of_property_count_elems_of_size(dev->of_node,"sprd,dfs-lists",4*sizeof(u32));
@@ -232,6 +242,7 @@ static inline void mali_freq_init(struct device *dev)
 	gpu_dfs_ctx.freq_cur = gpu_dfs_ctx.freq_default;
 	gpu_dfs_ctx.cur_voltage = gpu_voltage_cur = gpu_dfs_ctx.freq_cur->volt;
 #endif
+	return 0;
 }
 
 static inline void mali_power_on(void)
@@ -298,9 +309,19 @@ static inline void mali_clock_off(void)
 
 static int mali_platform_init(struct kbase_device *kbdev)
 {
+	int ret;
+
 	KBASE_DEBUG_PRINT(4, "mali------------------- mali_platform_init\n");
+
+	//init gpu regulator first so we can cleanly defer before touching HW
+	gpu_reg = sprd_get_cpu_gpu_regulator();
+	if (IS_ERR_OR_NULL(gpu_reg))
+		return -EPROBE_DEFER;
+
 	//gpu freq
-	mali_freq_init(kbdev->dev);
+	ret = mali_freq_init(kbdev->dev);
+	if (ret)
+		return ret;
 
 	mali_power_on();
 
@@ -315,11 +336,6 @@ static int mali_platform_init(struct kbase_device *kbdev)
 
 	gpu_freq_list = (char*)vmalloc(256*sizeof(char));
 	gpu_freq_list_show(gpu_freq_list);
-
-	//init gpu regulator
-	//gpu_reg = devm_regulator_get(kbdev->dev, "gpu");
-	gpu_reg = sprd_get_cpu_gpu_regulator();
-	KBASE_DEBUG_ASSERT(gpu_reg);
 #if defined(CONFIG_MALI_MIDGARD_DVFS) || defined(CONFIG_MALI_DEVFREQ)
 	set_gpu_target_voltage(gpu_dfs_ctx.freq_cur->volt);
 #endif
