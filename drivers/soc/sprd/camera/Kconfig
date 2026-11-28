@@ -1,0 +1,31 @@
+menuconfig SPRD_CAMERA_DRIVERS
+	bool "Unisoc SC7731E (pike2) Camera & Flash Built-in Drivers"
+	depends on ARCH_SPRD
+	default y
+
+if SPRD_CAMERA_DRIVERS
+
+config SPRD_CAMERA_FLASH_DRV
+	bool "Unisoc Camera Flash core driver (sprd_flash_drv)"
+	default y
+
+config SPRD_CAMERA_FLASH_SC2720
+	bool "Unisoc SC2720 PMIC Flash IC driver (flash_ic_sc2720)"
+	depends on SPRD_CAMERA_FLASH_DRV
+	default y
+
+config SPRD_CAMERA_FLASH_WD3124DA
+	bool "Willsemi WD3124DA Flash IC driver (flash_ic_wd3124da)"
+	depends on SPRD_CAMERA_FLASH_DRV
+	default y
+
+config SPRD_CAMERA_SENSOR
+	bool "Unisoc Camera Sensor & CSI2 r2p0 driver (sprd_sensor)"
+	default y
+
+config SPRD_CAMERA_CORE_DCAM_R6P0
+	bool "Unisoc DCAM r6p0 / ISP r6p91 Camera Core driver (sprd_camera)"
+	depends on SPRD_CAMERA_SENSOR && SPRD_CAMERA_FLASH_DRV
+	default y
+
+endif # SPRD_CAMERA_DRIVERS
