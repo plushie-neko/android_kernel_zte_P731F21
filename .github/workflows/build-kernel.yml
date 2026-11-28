@@ -67,10 +67,10 @@ jobs:
             LD=ld.lld
           )
 
-          # Keep CONFIG_MODULE_SIG=y so struct module ABI (bool sig_ok) matches stock socko_a modules,
-          # while disabling MODULE_SIG_FORCE / MODULE_SIG_ALL so stock-signed .ko files load cleanly.
+          # Strictly monolithic (=y only, CONFIG_MODULES=n): all 11 pike2 drivers are built in-tree
           make "${MAKE_ARGS[@]}" "${{ inputs.defconfig || 'zte_p731f21_bakasu_defconfig' }}"
           scripts/config --file out/.config \
+            -d MODULES \
             -e KSU \
             -e KSU_MANUAL_HOOK \
             -e KSU_MANUAL_HOOK_AUTO_SETUID_HOOK \
@@ -79,15 +79,11 @@ jobs:
             -e KALLSYMS_ALL \
             -e RD_LZMA \
             -e RD_XZ \
-            -e RD_LZ4 \
-            -e MODULE_SIG \
-            -d MODULE_SIG_FORCE \
-            -d MODULE_SIG_ALL \
-            -e MODULE_SIG_SHA512 \
-            --set-str MODULE_SIG_HASH "sha512" \
-            -e MODVERSIONS
+            -e RD_LZ4
           make "${MAKE_ARGS[@]}" olddefconfig
-          grep -E "^CONFIG_(KSU|KALLSYMS|MODVERSIONS|MODULE_SIG|LOCALVERSION)" out/.config
+          echo "=== Verifying zero =m entries (strictly monolithic =y) ==="
+          ! grep -E "=m$" out/.config
+          grep -E "^CONFIG_(MODULES|KSU|KALLSYMS|MALI_MIDGARD|SPRD_WCN_|SPRD_CAMERA_|INPUT_SPRD_|INCREMENTAL_FS|RD_)" out/.config
 
           make "${MAKE_ARGS[@]}" -j"$(nproc)" Image zImage dtbs
 
