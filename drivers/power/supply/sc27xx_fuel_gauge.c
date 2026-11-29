@@ -1093,6 +1093,10 @@ static int sc27xx_fgu_probe(struct platform_device *pdev)
 	ret = device_property_read_u32(&pdev->dev,
 				       "sprd,calib-resistance-micro-ohms",
 				       &data->calib_resist);
+	if (ret)
+		ret = device_property_read_u32(&pdev->dev,
+					       "sprd,calib-resistance-real",
+					       &data->calib_resist);
 	if (ret) {
 		dev_err(&pdev->dev,
 			"failed to get fgu calibration resistance\n");
