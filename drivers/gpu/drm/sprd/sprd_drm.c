@@ -140,120 +140,6 @@ static void sprd_commit_work(struct work_struct *work)
 	sprd_commit_tail(state);
 }
 
-static int sprd_stall_checks(struct drm_crtc *crtc, bool nonblock)
-{
-	struct drm_crtc_commit *commit, *stall_commit = NULL;
-	bool completed = true;
-	int i;
-	long ret = 0;
-
-	spin_lock(&crtc->commit_lock);
-	i = 0;
-	list_for_each_entry(commit, &crtc->commit_list, commit_entry) {
-		if (i == 0) {
-			completed = try_wait_for_completion(&commit->flip_done);
-			/* Userspace is not allowed to get ahead of the previous
-			 * commit with nonblocking ones.
-			 */
-			if (!completed && nonblock)
-				DRM_DEBUG("EBUSY\n");
-		} else if (i == 1) {
-			stall_commit = commit;
-			drm_crtc_commit_get(stall_commit);
-			break;
-		}
-
-		i++;
-	}
-	spin_unlock(&crtc->commit_lock);
-
-	if (!stall_commit)
-		return 0;
-
-	/* We don't want to let commits get ahead of cleanup work too much,
-	 * stalling on 2nd previous commit means triple-buffer won't ever stall.
-	 */
-	ret = wait_for_completion_interruptible_timeout(&stall_commit->cleanup_done,
-							10*HZ);
-	if (ret == 0)
-		DRM_ERROR("[CRTC:%d:%s] cleanup_done timed out\n",
-			  crtc->base.id, crtc->name);
-
-	drm_crtc_commit_put(stall_commit);
-
-	return ret < 0 ? ret : 0;
-}
-
-static void sprd_release_crtc_commit(struct completion *completion)
-{
-	struct drm_crtc_commit *commit = container_of(completion,
-						      typeof(*commit),
-						      flip_done);
-
-	drm_crtc_commit_put(commit);
-}
-
-
-static int sprd_atomic_setup_commit(struct drm_atomic_state *state,
-				   bool nonblock)
-{
-	struct drm_crtc *crtc;
-	struct drm_crtc_state *old_crtc_state, *new_crtc_state;
-	struct drm_crtc_commit *commit;
-	int i, ret;
-
-	for_each_oldnew_crtc_in_state(state, crtc, old_crtc_state, new_crtc_state, i) {
-		commit = kzalloc(sizeof(*commit), GFP_KERNEL);
-		if (!commit)
-			return -ENOMEM;
-
-		init_completion(&commit->flip_done);
-		init_completion(&commit->hw_done);
-		init_completion(&commit->cleanup_done);
-		INIT_LIST_HEAD(&commit->commit_entry);
-		kref_init(&commit->ref);
-		commit->crtc = crtc;
-
-		state->crtcs[i].commit = commit;
-
-		ret = sprd_stall_checks(crtc, nonblock);
-		if (ret)
-			return ret;
-
-		/* Drivers only send out events when at least either current or
-		 * new CRTC state is active. Complete right away if everything
-		 * stays off.
-		 */
-		if (!old_crtc_state->active && !new_crtc_state->active) {
-			complete_all(&commit->flip_done);
-			continue;
-		}
-
-		/* Legacy cursor updates are fully unsynced. */
-		if (state->legacy_cursor_update) {
-			complete_all(&commit->flip_done);
-			continue;
-		}
-
-		if (!new_crtc_state->event) {
-			commit->event = kzalloc(sizeof(*commit->event),
-						GFP_KERNEL);
-			if (!commit->event)
-				return -ENOMEM;
-
-			new_crtc_state->event = commit->event;
-		}
-
-		new_crtc_state->event->base.completion = &commit->flip_done;
-		new_crtc_state->event->base.completion_release =
-			sprd_release_crtc_commit;
-		drm_crtc_commit_get(commit);
-	}
-
-	return 0;
-}
-
-
 /**
  * sprd_atomic_commit - commit validated state object
  * @dev: DRM device
@@ -289,7 +175,7 @@ int sprd_atomic_commit(struct drm_device *dev,
 		return 0;
 	}
 
-	ret = sprd_atomic_setup_commit(state, nonblock);
+	ret = drm_atomic_helper_setup_commit(state, nonblock);
 	if (ret)
 		return ret;
 
