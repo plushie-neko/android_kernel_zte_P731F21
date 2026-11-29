@@ -816,6 +816,11 @@ static int sprd_gsp_bind(struct device *dev, struct device *master, void *data)
 
 	gsp_drm_dev_set(drm_dev, dev);
 
+	pm_runtime_set_active(dev);
+	pm_runtime_set_autosuspend_delay(dev, PM_RUNTIME_DELAY_MS);
+	pm_runtime_use_autosuspend(dev);
+	pm_runtime_enable(dev);
+
 	GSP_DEV_INFO(dev, "dev bind success\n");
 
 	return ret;
@@ -830,6 +835,7 @@ static void sprd_gsp_unbind(struct device *dev, struct device *master,
 {
 	struct drm_device *drm_dev = data;
 
+	pm_runtime_disable(dev);
 	gsp_drm_dev_set(drm_dev, NULL);
 }
 
@@ -861,12 +867,6 @@ static int gsp_dev_probe(struct platform_device *pdev)
 	}
 
 	gsp_dev_set(gsp, pdev);
-
-	pm_runtime_set_active(&pdev->dev);
-	pm_runtime_set_autosuspend_delay(&pdev->dev, PM_RUNTIME_DELAY_MS);
-	pm_runtime_use_autosuspend(&pdev->dev);
-
-	pm_runtime_enable(&pdev->dev);
 
 	GSP_DEV_INFO(gsp->dev, "probe success\n");
 
