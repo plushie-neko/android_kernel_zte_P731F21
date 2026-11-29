@@ -451,7 +451,29 @@ struct mmc_host *mmc_alloc_host(int extra, struct device *dev)
 	/* scanning will be enabled when we're ready */
 	host->rescan_disable = 1;
 
-	err = ida_simple_get(&mmc_host_ida, 0, 0, GFP_KERNEL);
+	{
+		int fixed_id = -1;
+		const char *sprd_name = NULL;
+
+		if (dev && dev->of_node) {
+			fixed_id = of_alias_get_id(dev->of_node, "mmc");
+			if (fixed_id < 0 &&
+			    !of_property_read_string(dev->of_node, "sprd,name",
+						     &sprd_name)) {
+				if (!strcmp(sprd_name, "sdio_emmc"))
+					fixed_id = 0;
+				else if (!strcmp(sprd_name, "sdio_sd"))
+					fixed_id = 1;
+			}
+		}
+		if (fixed_id >= 0)
+			err = ida_simple_get(&mmc_host_ida, fixed_id,
+					     fixed_id + 1, GFP_KERNEL);
+		else
+			err = -EINVAL;
+		if (err < 0)
+			err = ida_simple_get(&mmc_host_ida, 0, 0, GFP_KERNEL);
+	}
 	if (err < 0) {
 		kfree(host);
 		return NULL;
