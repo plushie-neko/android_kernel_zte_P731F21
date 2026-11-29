@@ -4,6 +4,12 @@
 #
 
 CPPFLAGS_vmlinux.lds := -DTEXT_OFFSET=$(TEXT_OFFSET)
+
+ifeq ($(ld-name),lld)
+CPPFLAGS_vmlinux.lds += -DCONFIG_LD_IS_LLD
+else ifneq ($(findstring lld,$(notdir $(LD))),)
+CPPFLAGS_vmlinux.lds += -DCONFIG_LD_IS_LLD
+endif
 AFLAGS_head.o        := -DTEXT_OFFSET=$(TEXT_OFFSET)
 
 ifdef CONFIG_FUNCTION_TRACER
