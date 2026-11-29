@@ -86,3 +86,9 @@ obj-$(CONFIG_INPUT_XEN_KBDDEV_FRONTEND)	+= xen-kbdfront.o
 obj-$(CONFIG_INPUT_YEALINK)		+= yealink.o
 obj-$(CONFIG_INPUT_IDEAPAD_SLIDEBAR)	+= ideapad_slidebar.o
 
+obj-$(CONFIG_ZTE_SENSOR_COMMON)		+= sensor_common.o
+obj-$(CONFIG_INPUT_STK8BAXX_I2C)	+= stk8baxx.o
+obj-$(CONFIG_INPUT_MC3XXX_I2C)		+= mc3xxx.o
+obj-$(CONFIG_INPUT_KIONIX_ACCEL)	+= kionix_accel.o
+obj-$(CONFIG_INPUT_SPRD_LTR558ALS)	+= sprd/ltr_558als/
+obj-$(CONFIG_INPUT_SPRD_LIS2DH)		+= sprd/lis2dh/
