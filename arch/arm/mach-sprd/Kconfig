@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-2.0
+config ARCH_SPRD
+	bool "Spreadtrum SoC Families"
+	depends on ARCH_MULTI_V7
+	select CPU_V7
+	select HAVE_SMP
+	select ARM_GIC
+	select HAVE_SCHED_CLOCK
+	select VFP
+	select VFPv3
+	select NEON
+	select USE_OF
+	select CLKSRC_MMIO
+	select TIMER_OF
+	select COMMON_CLK
+	select SPRD_TIMER
+	select ARCH_HAS_CPUFREQ
+	select HAVE_FUTEX_CMPXCHG if MMU && FUTEX
+	select REGMAP
+	select MFD_SYSCON
+	select PINCTRL
+	help
+	  Support Spreadtrum / Unisoc ARMv7-A SoCs (e.g. SC7731E / pike2).
+
+config SPRD_CPU_HOTPLUG_WORKAROUND
+	bool "Spreadtrum Cortex-A7 L1 invalidation lr save workaround"
+	depends on ARCH_SPRD && SMP
+	default y
+	help
+	  Preserve lr across v7_invalidate_l1 in __v7_ca17mp_setup during
+	  secondary CPU bring-up / hotplug on Unisoc SC7731E (pike2).
