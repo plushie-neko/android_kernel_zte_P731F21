@@ -378,14 +378,15 @@ static int sprd_hsphy_probe(struct platform_device *pdev)
 		dev_warn(dev, "unable to get syscon node\n");
 	} else {
 		regmap_pdev = of_find_device_by_node(regmap_np);
+		of_node_put(regmap_np);
 		if (!regmap_pdev) {
-			of_node_put(regmap_np);
-			dev_warn(dev, "unable to get syscon platform device\n");
-			phy->pmic = NULL;
-		} else {
-			phy->pmic = dev_get_regmap(regmap_pdev->dev.parent, NULL);
-			if (!phy->pmic)
-				dev_warn(dev, "unable to get pmic regmap device\n");
+			dev_dbg(dev, "deferring until sc27xx-syscon device ready\n");
+			return -EPROBE_DEFER;
+		}
+		phy->pmic = dev_get_regmap(regmap_pdev->dev.parent, NULL);
+		if (!phy->pmic) {
+			dev_dbg(dev, "deferring until pmic regmap ready\n");
+			return -EPROBE_DEFER;
 		}
 	}
 
