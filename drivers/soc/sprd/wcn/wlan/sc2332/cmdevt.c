@@ -146,8 +146,11 @@ static const char *err2str(s8 error)
 void sprdwl_cmd_init(void)
 {
 	struct sprdwl_cmd *cmd = &g_sprdwl_cmd;
-	/* memset(cmd, 0, sizeof(*cmd)); */
+
+	memset(cmd, 0, sizeof(*cmd));
 	cmd->data = NULL;
+	atomic_set(&cmd->refcnt, 0);
+	bss_count = 0;
 	spin_lock_init(&cmd->lock);
 	mutex_init(&cmd->cmd_lock);
 	init_waitqueue_head(&cmd->waitq);
@@ -207,6 +210,7 @@ void sprdwl_cmd_deinit(void)
 		usleep_range(2000, 2500);
 	}
 	sprdwl_cmd_clean(cmd);
+	cmd->init_ok = 0;
 	mutex_destroy(&cmd->cmd_lock);
 }
 

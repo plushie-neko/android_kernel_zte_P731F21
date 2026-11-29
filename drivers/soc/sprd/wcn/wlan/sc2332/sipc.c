@@ -923,6 +923,7 @@ void sprdwl_intf_deinit(struct sprdwl_intf *intf)
 	sprdwl_msg_deinit(&intf->tx_list2);
 
 	stop_marlin(WCN_MARLIN_WIFI);
+	p_sprdwl_intf = NULL;
 	pr_info("%s\t"
 		"net: stop %u, start %u\t"
 		"drop cnt: cmd %u, sta %u, p2p %u\t",
