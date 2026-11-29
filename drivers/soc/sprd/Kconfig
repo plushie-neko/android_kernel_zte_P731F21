@@ -1,20 +1,10 @@
-# SPDX-License-Identifier: GPL-2.0
-menu "Spreadtrum SoC drivers"
-depends on ARCH_SPRD || COMPILE_TEST
-
-config SPRD_SYSTIMER
-	bool "Spreadtrum sysfrt system timer support"
+config SPRD_HWFEATURE
+	bool "Spreadtrum hardware feature query support"
+	depends on ARCH_SPRD
 	default y
 
-
-config SPRD_PMIC_SYSCON
-	bool "Spreadtrum PMIC syscon driver"
-	depends on MFD_SC27XX_PMIC || COMPILE_TEST
-	default y
-
-config SPRD_7SRESET
-	bool "Spreadtrum SC27xx 7-second hardware reset driver"
-	depends on MFD_SC27XX_PMIC || COMPILE_TEST
-	default y
-
-endmenu
+config SPRD_PIKE2_SLEEP
+	bool "Spreadtrum Pike2 deep sleep support"
+	depends on ARCH_SPRD
+	help
+	  Enable Pike2 deep sleep low-power controller support.

@@ -339,3 +339,10 @@ config ARM_PXA2xx_CPUFREQ
 	  This add the CPUFreq driver support for Intel PXA2xx SOCs.
 
 	  If in doubt, say N.
+
+config ARM_SPRD_SW_CPUFREQ
+	tristate "Spreadtrum SW CPUfreq driver"
+	depends on ARCH_SPRD && CPU_FREQ
+	select PM_OPP
+	help
+	  This adds the Spreadtrum software DVFS CPUFreq driver for Pike2/SC7731E.

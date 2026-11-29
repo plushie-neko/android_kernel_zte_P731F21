@@ -1,0 +1,10 @@
+config TOUCHSCREEN_VENDOR
+	bool "ZTE vendor touchscreen drivers"
+	depends on INPUT_TOUCHSCREEN
+
+config TS_FIRMWARE
+	string "Touchscreen firmware config directory"
+	depends on TOUCHSCREEN_VENDOR
+	default "firmware_dary"
+
+source "drivers/vendor/common/touchscreen/tlsc6x_v3/Kconfig"
