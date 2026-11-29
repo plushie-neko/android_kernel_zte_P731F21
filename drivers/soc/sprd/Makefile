@@ -7,3 +7,4 @@ obj-$(CONFIG_SPRD_IOMMU) += iommu/
 obj-$(CONFIG_SPRD_SYSDUMP) += debug/sysdump/
 
 obj-y				+= modem/
+obj-$(CONFIG_SPRD_WCN_DRIVERS)	+= wcn/

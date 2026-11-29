@@ -21,6 +21,12 @@
 #include <linux/proc_fs.h>
 #include <linux/security.h>
 #include <linux/seq_file.h>
+#if IS_BUILTIN(CONFIG_SPRD_WCN_WLAN_SC2332)
+extern int sprdwl_builtin_load(void);
+extern int sprdwl_builtin_unload(void);
+extern bool sprdwl_builtin_is_loaded(void);
+static int sprdwl_proc_sentinel;
+#endif
 #include <linux/syscalls.h>
 #include <linux/fcntl.h>
 #include <linux/rcupdate.h>
@@ -989,6 +995,10 @@ SYSCALL_DEFINE2(delete_module, const char __user *, name_user,
 	name[MODULE_NAME_LEN-1] = '\0';
 
 	audit_log_kern_module(name);
+#if IS_BUILTIN(CONFIG_SPRD_WCN_WLAN_SC2332)
+	if (strcmp(name, "sprdwl_ng") == 0)
+		return sprdwl_builtin_unload();
+#endif
 
 	if (mutex_lock_interruptible(&module_mutex) != 0)
 		return -EINTR;
@@ -4201,6 +4211,21 @@ SYSCALL_DEFINE3(finit_module, int, fd, const char __user *, uargs, int, flags)
 		return err;
 
 	pr_debug("finit_module: fd=%d, uargs=%p, flags=%i\n", fd, uargs, flags);
+#if IS_BUILTIN(CONFIG_SPRD_WCN_WLAN_SC2332)
+	{
+		struct fd f = fdget(fd);
+		bool is_sprdwl = false;
+
+		if (f.file) {
+			if (f.file->f_path.dentry && f.file->f_path.dentry->d_name.name)
+				is_sprdwl = (strcmp((const char *)f.file->f_path.dentry->d_name.name,
+						    "sprdwl_ng.ko") == 0);
+			fdput(f);
+		}
+		if (is_sprdwl)
+			return sprdwl_builtin_load();
+	}
+#endif
 
 	if (flags & ~(MODULE_INIT_IGNORE_MODVERSIONS
 		      |MODULE_INIT_IGNORE_VERMAGIC))
@@ -4533,11 +4558,24 @@ static char *module_flags(struct module *mod, char *buf)
 static void *m_start(struct seq_file *m, loff_t *pos)
 {
 	mutex_lock(&module_mutex);
+#if IS_BUILTIN(CONFIG_SPRD_WCN_WLAN_SC2332)
+	if (sprdwl_builtin_is_loaded()) {
+		if (*pos == 0)
+			return &sprdwl_proc_sentinel;
+		return seq_list_start(&modules, *pos - 1);
+	}
+#endif
 	return seq_list_start(&modules, *pos);
 }
 
 static void *m_next(struct seq_file *m, void *p, loff_t *pos)
 {
+#if IS_BUILTIN(CONFIG_SPRD_WCN_WLAN_SC2332)
+	if (p == &sprdwl_proc_sentinel) {
+		(*pos)++;
+		return seq_list_start(&modules, 0);
+	}
+#endif
 	return seq_list_next(p, &modules, pos);
 }
 
@@ -4548,9 +4586,17 @@ static void m_stop(struct seq_file *m, void *p)
 
 static int m_show(struct seq_file *m, void *p)
 {
-	struct module *mod = list_entry(p, struct module, list);
+	struct module *mod;
 	char buf[MODULE_FLAGS_BUF_SIZE];
 	void *value;
+
+#if IS_BUILTIN(CONFIG_SPRD_WCN_WLAN_SC2332)
+	if (p == &sprdwl_proc_sentinel) {
+		seq_puts(m, "sprdwl_ng 0 0 - Live 0x00000000\n");
+		return 0;
+	}
+#endif
+	mod = list_entry(p, struct module, list);
 
 	/* We always ignore unformed modules. */
 	if (mod->state == MODULE_STATE_UNFORMED)
