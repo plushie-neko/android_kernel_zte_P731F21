@@ -239,6 +239,7 @@ struct charger_manager {
 	struct delayed_work fullbatt_vchk_work;
 
 	int emergency_stop;
+	int charge_control_limit;
 
 	char psy_name_buf[PSY_NAME_MAX + 1];
 	struct power_supply_desc charger_psy_desc;

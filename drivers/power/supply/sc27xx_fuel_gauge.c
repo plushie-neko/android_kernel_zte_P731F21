@@ -523,6 +523,11 @@ static int sc27xx_fgu_get_status(struct sc27xx_fgu_data *data, int *status)
 		*status = val.intval;
 	}
 
+	if (ret) {
+		*status = POWER_SUPPLY_STATUS_UNKNOWN;
+		return 0;
+	}
+
 	return ret;
 }
 
@@ -623,6 +628,10 @@ static int sc27xx_fgu_get_property(struct power_supply *psy,
 					  36 * SC27XX_FGU_SAMPLE_HZ);
 		val->intval = sc27xx_fgu_adc_to_current(data, value);
 
+		break;
+
+	case POWER_SUPPLY_PROP_CALIBRATE:
+		val->intval = 0;
 		break;
 
 	default:

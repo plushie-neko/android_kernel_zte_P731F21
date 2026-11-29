@@ -1011,12 +1011,54 @@ static int charger_get_property(struct power_supply *psy,
 			val->intval = 0;
 		}
 		break;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT:
+		val->intval = cm->charge_control_limit;
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT_MAX:
+		val->intval = 4;
+		break;
 	default:
 		return -EINVAL;
 	}
 	if (fuel_gauge)
 		power_supply_put(fuel_gauge);
 	return ret;
+}
+
+static int charger_set_property(struct power_supply *psy,
+		enum power_supply_property psp,
+		const union power_supply_propval *val)
+{
+	struct charger_manager *cm = power_supply_get_drvdata(psy);
+	static const int limit_uA[] = { 1000000, 800000, 600000, 450000, 300000 };
+	union power_supply_propval cur_val;
+	struct power_supply *chg_psy;
+	int level, i;
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT:
+		level = clamp_t(int, val->intval, 0, ARRAY_SIZE(limit_uA) - 1);
+		cm->charge_control_limit = level;
+		cur_val.intval = limit_uA[level];
+		for (i = 0; cm->desc->psy_charger_stat && cm->desc->psy_charger_stat[i]; i++) {
+			chg_psy = power_supply_get_by_name(cm->desc->psy_charger_stat[i]);
+			if (!chg_psy)
+				continue;
+			power_supply_set_property(chg_psy,
+				POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
+				&cur_val);
+			power_supply_put(chg_psy);
+		}
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int charger_property_is_writeable(struct power_supply *psy,
+		enum power_supply_property psp)
+{
+	return psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT;
 }
 
 #define NUM_CHARGER_PSY_OPTIONAL	(4)
@@ -1029,6 +1071,8 @@ static enum power_supply_property default_charger_props[] = {
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_CHARGE_FULL,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT_MAX,
 	/*
 	 * Optional properties are:
 	 * POWER_SUPPLY_PROP_CHARGE_NOW,
@@ -1044,6 +1088,8 @@ static const struct power_supply_desc psy_default = {
 	.properties = default_charger_props,
 	.num_properties = ARRAY_SIZE(default_charger_props),
 	.get_property = charger_get_property,
+	.set_property = charger_set_property,
+	.property_is_writeable = charger_property_is_writeable,
 	.no_thermal = true,
 };
 
@@ -1517,9 +1563,18 @@ static struct charger_desc *of_cm_parse_desc(struct device *dev)
 		if (!desc->psy_charger_stat)
 			return ERR_PTR(-ENOMEM);
 
-		for (i = 0; i < num_chgs; i++)
+		for (i = 0; i < num_chgs; i++) {
 			of_property_read_string_index(np, "cm-chargers",
 						      i, &desc->psy_charger_stat[i]);
+			if (desc->psy_charger_stat[i] &&
+			    !strcmp(desc->psy_charger_stat[i], "hook")) {
+				const char *hw_psy = NULL;
+
+				if (!of_property_read_string(np, "cm-hardware-psy",
+							     &hw_psy) && hw_psy)
+					desc->psy_charger_stat[i] = hw_psy;
+			}
+		}
 	}
 
 	of_property_read_string(np, "cm-fuel-gauge", &desc->psy_fuel_gauge);
@@ -1583,9 +1638,25 @@ static struct charger_desc *of_cm_parse_desc(struct device *dev)
 				for_each_child_of_node(child, _child) {
 					of_property_read_string(_child,
 					"cm-cable-name", &cables->name);
-					of_property_read_string(_child,
-					"cm-cable-extcon",
-					&cables->extcon_name);
+					if (of_property_read_string(_child,
+						"cm-cable-extcon",
+						&cables->extcon_name)) {
+						struct device_node *enp;
+						struct extcon_dev *edev;
+
+						enp = of_parse_phandle(_child, "extcon", 0);
+						if (enp) {
+							edev = extcon_find_edev_by_node(enp);
+							of_node_put(enp);
+							if (IS_ERR(edev)) {
+								of_node_put(_child);
+								of_node_put(child);
+								return ERR_CAST(edev);
+							}
+							cables->extcon_name =
+								extcon_get_edev_name(edev);
+						}
+					}
 					of_property_read_u32(_child,
 					"cm-cable-min",
 					&cables->min_uA);
@@ -1686,9 +1757,9 @@ static int charger_manager_probe(struct platform_device *pdev)
 
 		psy = power_supply_get_by_name(desc->psy_charger_stat[i]);
 		if (!psy) {
-			dev_err(&pdev->dev, "Cannot find power supply \"%s\"\n",
+			dev_info(&pdev->dev, "Deferring probe for power supply \"%s\"\n",
 				desc->psy_charger_stat[i]);
-			return -ENODEV;
+			return -EPROBE_DEFER;
 		}
 		power_supply_put(psy);
 	}
@@ -1734,9 +1805,9 @@ static int charger_manager_probe(struct platform_device *pdev)
 	/* Find which optional psy-properties are available */
 	fuel_gauge = power_supply_get_by_name(desc->psy_fuel_gauge);
 	if (!fuel_gauge) {
-		dev_err(&pdev->dev, "Cannot find power supply \"%s\"\n",
+		dev_info(&pdev->dev, "Deferring probe for fuel gauge \"%s\"\n",
 			desc->psy_fuel_gauge);
-		return -ENODEV;
+		return -EPROBE_DEFER;
 	}
 	if (!power_supply_get_property(fuel_gauge,
 					  POWER_SUPPLY_PROP_CHARGE_NOW, &val)) {

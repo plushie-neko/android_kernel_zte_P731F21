@@ -71,6 +71,7 @@ struct sc2720_charger_info {
 	bool charging;
 	u32 limit;
 	u32 base;
+	u32 termination_volt;
 };
 
 static bool sc2720_charger_is_bat_present(struct sc2720_charger_info *info)
@@ -171,6 +172,8 @@ static int sc2720_set_termination_voltage(struct sc2720_charger_info *info,
 				 small_level << SC2720_CHG_CV_V_MASK_SHIT);
 	if (ret)
 		dev_err(info->dev, "failed to set charge end_v\n");
+	else
+		info->termination_volt = vol * 1000;
 
 	return ret;
 }
@@ -566,6 +569,9 @@ static int sc2720_charger_usb_get_property(struct power_supply *psy,
 		}
 		break;
 
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
+		val->intval = info->termination_volt;
+		break;
 
 	default:
 		ret = -EINVAL;
