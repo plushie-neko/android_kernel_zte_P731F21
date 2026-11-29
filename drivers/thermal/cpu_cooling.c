@@ -702,6 +702,18 @@ of_cpufreq_cooling_register(struct cpufreq_policy *policy)
 		return NULL;
 	}
 
+	if (!of_find_property(np, "#cooling-cells", NULL)) {
+		struct device_node *cnp =
+			of_find_compatible_node(NULL, NULL,
+						"sprd,cluster-cooling");
+		if (cnp && of_find_property(cnp, "#cooling-cells", NULL)) {
+			of_node_put(np);
+			np = cnp;
+		} else {
+			of_node_put(cnp);
+		}
+	}
+
 	if (of_find_property(np, "#cooling-cells", NULL)) {
 		of_property_read_u32(np, "dynamic-power-coefficient",
 				     &capacitance);
