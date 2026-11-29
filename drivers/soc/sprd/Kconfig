@@ -6,4 +6,15 @@ config SPRD_SYSTIMER
 	bool "Spreadtrum sysfrt system timer support"
 	default y
 
+
+config SPRD_PMIC_SYSCON
+	bool "Spreadtrum PMIC syscon driver"
+	depends on MFD_SC27XX_PMIC || COMPILE_TEST
+	default y
+
+config SPRD_7SRESET
+	bool "Spreadtrum SC27xx 7-second hardware reset driver"
+	depends on MFD_SC27XX_PMIC || COMPILE_TEST
+	default y
+
 endmenu

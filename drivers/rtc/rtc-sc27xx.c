@@ -553,18 +553,26 @@ static int sprd_rtc_check_power_down(struct sprd_rtc *rtc)
 {
 	u32 val;
 	int ret;
+	struct rtc_time tm = {
+		.tm_mday = 1,
+		.tm_mon = 0,
+		.tm_year = 70,
+	};
 
 	ret = regmap_read(rtc->regmap, rtc->base + SPRD_RTC_PWR_STS, &val);
 	if (ret)
 		return ret;
-
 	/*
 	 * If the RTC power status value is SPRD_RTC_POWER_RESET_VALUE, which
-	 * means the RTC has been powered down, so the RTC time values are
-	 * invalid.
+	 * means the RTC has been powered down, so init the RTC time to
+	 * 1970.0.0 0:0:0.
 	 */
-	rtc->valid = val == SPRD_RTC_POWER_RESET_VALUE ? false : true;
-	return 0;
+	if (val == SPRD_RTC_POWER_RESET_VALUE)
+		ret = sprd_rtc_set_time(rtc->dev, &tm);
+	else
+		rtc->valid = true;
+
+	return ret;
 }
 
 static int sprd_rtc_check_alarm_int(struct sprd_rtc *rtc)
@@ -614,8 +622,10 @@ static int sprd_rtc_probe(struct platform_device *pdev)
 	}
 
 	rtc->irq = platform_get_irq(pdev, 0);
-	if (rtc->irq < 0)
+	if (rtc->irq < 0) {
+		dev_err(&pdev->dev, "failed to get RTC irq number\n");
 		return rtc->irq;
+	}
 
 	rtc->rtc = devm_rtc_allocate_device(&pdev->dev);
 	if (IS_ERR(rtc->rtc))
@@ -654,6 +664,7 @@ static int sprd_rtc_probe(struct platform_device *pdev)
 	rtc->rtc->range_max = 5662310399LL;
 	ret = rtc_register_device(rtc->rtc);
 	if (ret) {
+		dev_err(&pdev->dev, "failed to register rtc device\n");
 		device_init_wakeup(&pdev->dev, 0);
 		return ret;
 	}
@@ -669,6 +680,10 @@ static int sprd_rtc_remove(struct platform_device *pdev)
 
 static const struct of_device_id sprd_rtc_of_match[] = {
 	{ .compatible = "sprd,sc2731-rtc", },
+	{ .compatible = "sprd,sc2730-rtc", },
+	{ .compatible = "sprd,sc2721-rtc", },
+	{ .compatible = "sprd,sc2720-rtc", },
+	{ .compatible = "sprd,sc27xx-rtc", },
 	{ },
 };
 MODULE_DEVICE_TABLE(of, sprd_rtc_of_match);

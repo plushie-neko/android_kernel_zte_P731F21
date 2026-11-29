@@ -418,6 +418,12 @@ config UNIPHIER_THERMAL
 	  thermal framework. The driver supports CPU thermal zone temperature
 	  reporting and a couple of trip points.
 
+config SPRD_DEDICATE_THERMAL
+	tristate "Spreadtrum dedicated thermal sensor driver (pike2/sharkl3)"
+	depends on ARCH_SPRD || COMPILE_TEST
+	help
+	  Support Spreadtrum dedicated thermal sensor (pike2/sc7731e, sharkl3).
+
 config SPRD_THERMAL
 	tristate "Temperature sensor on Spreadtrum SoCs"
 	depends on ARCH_SPRD || COMPILE_TEST

@@ -668,6 +668,13 @@ config CHARGER_CROS_USBPD
 	  what is connected to USB PD ports from the EC and converts
 	  that into power_supply properties.
 
+config CHARGER_SC2720
+	tristate "Spreadtrum SC2720 charger driver"
+	depends on MFD_SC27XX_PMIC || COMPILE_TEST
+	depends on EXTCON
+	help
+	  Say Y here to enable support for charging with SC2720 PMIC.
+
 config CHARGER_SC2731
 	tristate "Spreadtrum SC2731 charger driver"
 	depends on MFD_SC27XX_PMIC || COMPILE_TEST

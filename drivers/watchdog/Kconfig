@@ -966,6 +966,13 @@ config RTD119X_WATCHDOG
 	  Say Y here to include support for the watchdog timer in
 	  Realtek RTD1295 SoCs.
 
+config SPRD_WATCHDOG_PMIC
+	tristate "Spreadtrum PMIC watchdog support"
+	depends on MFD_SC27XX_PMIC || COMPILE_TEST
+	select WATCHDOG_CORE
+	help
+	  Say Y here to include watchdog timer support for Spreadtrum SC27xx PMICs.
+
 config SPRD_WATCHDOG
 	tristate "Spreadtrum watchdog support"
 	depends on ARCH_SPRD || COMPILE_TEST

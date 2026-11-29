@@ -47,6 +47,7 @@
 #define RD_ADDR_MASK			GENMASK(30, 16)
 
 /* Bits definitions for register REG_ADI_ARM_FIFO_STS */
+#define BIT_ARM_WR_FREQ			BIT(31)
 #define BIT_FIFO_FULL			BIT(11)
 #define BIT_FIFO_EMPTY			BIT(10)
 
@@ -54,8 +55,9 @@
  * ADI slave devices include RTC, ADC, regulator, charger, thermal and so on.
  * The slave devices address offset is always 0x8000 and size is 4K.
  */
-#define ADI_SLAVE_ADDR_SIZE		SZ_4K
-#define ADI_SLAVE_OFFSET		0x8000
+#define ADI_SLAVE_ADDR_SIZE		SZ_128K
+#define ADI_15BIT_CHANNEL_OFFSET	0x20000
+#define ADI_CHANNEL_OFFSET		0x8000
 
 /* Timeout (ms) for the trylock of hardware spinlocks */
 #define ADI_HWSPINLOCK_TIMEOUT		5000
@@ -67,13 +69,15 @@
 
 #define ADI_FIFO_DRAIN_TIMEOUT		1000
 #define ADI_READ_TIMEOUT		2000
-#define REG_ADDR_LOW_MASK		GENMASK(11, 0)
+#define ADI_WRITE_TIMEOUT		2000
+#define REG_ADDR_LOW_MASK		GENMASK(16, 0)
+#define RDBACK_ADDR_OFFSET		2
 
 /* Registers definitions for PMIC watchdog controller */
-#define REG_WDG_LOAD_LOW		0x80
-#define REG_WDG_LOAD_HIGH		0x84
-#define REG_WDG_CTRL			0x88
-#define REG_WDG_LOCK			0xa0
+#define REG_WDG_LOAD_LOW		0x0
+#define REG_WDG_LOAD_HIGH		0x4
+#define REG_WDG_CTRL			0x8
+#define REG_WDG_LOCK			0x20
 
 /* Bits definitions for register REG_WDG_CTRL */
 #define BIT_WDG_RUN			BIT(1)
@@ -84,10 +88,22 @@
 #define PMIC_RST_STATUS			0xee8
 #define PMIC_MODULE_EN			0xc08
 #define PMIC_CLK_EN			0xc18
+#define PMIC_WDT_BASE			0x80
+#define SC2730_RST_STATUS		0x1bac
+#define SC2730_MODULE_EN		0x1808
+#define SC2730_CLK_EN			0x1810
+#define SC2730_WDT_BASE			0x40
+#define SC2721_RST_STATUS		0xed8
+#define SC2721_MODULE_EN		0xc08
+#define SC2721_CLK_EN			0xc10
+#define SC2721_WDT_BASE			0x40
+#define SC2720_RST_STATUS		0xe24
+#define SC2720_MODULE_EN		0xc08
+#define SC2720_CLK_EN			0xc10
+#define SC2720_WDT_BASE			0x40
 #define BIT_WDG_EN			BIT(2)
 
 /* Definition of PMIC reset status register */
-#define HWRST_STATUS_SECURITY		0x02
 #define HWRST_STATUS_RECOVERY		0x20
 #define HWRST_STATUS_NORMAL		0x40
 #define HWRST_STATUS_ALARM		0x50
@@ -100,12 +116,24 @@
 #define HWRST_STATUS_IQMODE		0xb0
 #define HWRST_STATUS_SPRDISK		0xc0
 #define HWRST_STATUS_FACTORYTEST	0xe0
+#define HWRST_STATUS_SECURITY	  	0x02
 #define HWRST_STATUS_WATCHDOG		0xf0
 
 /* Use default timeout 50 ms that converts to watchdog values */
-#define WDG_LOAD_VAL			((50 * 32768) / 1000)
+#define WDG_LOAD_VAL			((50 * 1000) / 32768)
 #define WDG_LOAD_MASK			GENMASK(15, 0)
 #define WDG_UNLOCK_KEY			0xe551
+
+struct sprd_adi_variant_data {
+	int (*read_check)(u32 val, u32 reg_paddr);
+	int (*write_wait)(void __iomem *adi_base);
+	u32 channel_offset;
+	bool pmic_wdt_support;
+	u32 rst_sts;
+	u32 wdt_base;
+	u32 wdt_en;
+	u32 wdt_clk;
+};
 
 struct sprd_adi {
 	struct spi_controller	*ctlr;
@@ -115,6 +143,7 @@ struct sprd_adi {
 	unsigned long		slave_vbase;
 	unsigned long		slave_pbase;
 	struct notifier_block	restart_handler;
+	const struct sprd_adi_variant_data *data;
 };
 
 static int sprd_adi_check_paddr(struct sprd_adi *sadi, u32 paddr)
@@ -161,11 +190,47 @@ static int sprd_adi_fifo_is_full(struct sprd_adi *sadi)
 	return readl_relaxed(sadi->base + REG_ADI_ARM_FIFO_STS) & BIT_FIFO_FULL;
 }
 
+static int sprd_adi_read_check(u32 val, u32 reg_paddr)
+{
+	u32 rd_addr;
+
+	rd_addr = (val & RD_ADDR_MASK) >> RD_ADDR_SHIFT;
+
+	if (rd_addr != (reg_paddr & REG_ADDR_LOW_MASK) >> RDBACK_ADDR_OFFSET) {
+		pr_err("ADI read error, reg addr = 0x%x, val = 0x%x\n",
+			reg_paddr, val);
+		return -EIO;
+	}
+
+	return 0;
+}
+
+static int sprd_adi_write_wait(void __iomem *adi_base)
+{
+	int write_timeout = ADI_WRITE_TIMEOUT;
+	u32 val;
+
+	do {
+		val = readl_relaxed(adi_base + REG_ADI_ARM_FIFO_STS);
+		if (!(val & BIT_ARM_WR_FREQ))
+			break;
+
+		cpu_relax();
+	} while (--write_timeout);
+
+	if (write_timeout == 0) {
+		pr_err("ADI write fail\n");
+		return -EBUSY;
+	}
+
+	return 0;
+}
+
 static int sprd_adi_read(struct sprd_adi *sadi, u32 reg_paddr, u32 *read_val)
 {
 	int read_timeout = ADI_READ_TIMEOUT;
 	unsigned long flags;
-	u32 val, rd_addr;
+	u32 val;
 	int ret = 0;
 
 	if (sadi->hwlock) {
@@ -205,18 +270,15 @@ static int sprd_adi_read(struct sprd_adi *sadi, u32 reg_paddr, u32 *read_val)
 	}
 
 	/*
-	 * The return value includes data and read register address, from bit 0
-	 * to bit 15 are data, and from bit 16 to bit 30 are read register
-	 * address. Then we can check the returned register address to validate
-	 * data.
+	 * The return value before adi r5p0 includes data and read register
+	 * address, from bit0 to bit15 are data, and from bit16 to bit30
+	 * are read register address. Then we can check the returned register
+	 * address to validate data.
 	 */
-	rd_addr = (val & RD_ADDR_MASK ) >> RD_ADDR_SHIFT;
-
-	if (rd_addr != (reg_paddr & REG_ADDR_LOW_MASK)) {
-		dev_err(sadi->dev, "read error, reg addr = 0x%x, val = 0x%x\n",
-			reg_paddr, val);
-		ret = -EIO;
-		goto out;
+	if (sadi->data->read_check) {
+		ret = sadi->data->read_check(val, reg_paddr);
+		if (ret < 0)
+			goto out;
 	}
 
 	*read_val = val & RD_VALUE_MASK;
@@ -264,7 +326,12 @@ static int sprd_adi_write(struct sprd_adi *sadi, u32 reg_paddr, u32 val)
 	if (timeout == 0) {
 		dev_err(sadi->dev, "write fifo is full\n");
 		ret = -EBUSY;
+		goto out;
 	}
+
+	/* we should wait success flag when write for adi r5px */
+	if (sadi->data->write_wait)
+		ret = sadi->data->write_wait(sadi->base);
 
 out:
 	if (sadi->hwlock)
@@ -319,13 +386,13 @@ static int sprd_adi_transfer_one(struct spi_controller *ctlr,
 
 static void sprd_adi_set_wdt_rst_mode(struct sprd_adi *sadi)
 {
-#ifdef CONFIG_SPRD_WATCHDOG
-	u32 val;
+#if IS_ENABLED(CONFIG_SPRD_WATCHDOG) || IS_ENABLED(CONFIG_SPRD_WATCHDOG_FIQ)
+	u32 val = 0;
 
-	/* Set default watchdog reboot mode */
-	sprd_adi_read(sadi, sadi->slave_pbase + PMIC_RST_STATUS, &val);
+	/* Init watchdog reset mode */
+	sprd_adi_read(sadi, sadi->slave_pbase + sadi->data->rst_sts, &val);
 	val |= HWRST_STATUS_WATCHDOG;
-	sprd_adi_write(sadi, sadi->slave_pbase + PMIC_RST_STATUS, val);
+	sprd_adi_write(sadi, sadi->slave_pbase + sadi->data->rst_sts, val);
 #endif
 }
 
@@ -334,7 +401,7 @@ static int sprd_adi_restart_handler(struct notifier_block *this,
 {
 	struct sprd_adi *sadi = container_of(this, struct sprd_adi,
 					     restart_handler);
-	u32 val, reboot_mode = 0;
+	u32 wdt_base, val = 0, reboot_mode = 0;
 
 	if (!cmd)
 		reboot_mode = HWRST_STATUS_NORMAL;
@@ -366,40 +433,41 @@ static int sprd_adi_restart_handler(struct notifier_block *this,
 		reboot_mode = HWRST_STATUS_NORMAL;
 
 	/* Record the reboot mode */
-	sprd_adi_read(sadi, sadi->slave_pbase + PMIC_RST_STATUS, &val);
+	sprd_adi_read(sadi, sadi->slave_pbase + sadi->data->rst_sts, &val);
 	val &= ~HWRST_STATUS_WATCHDOG;
 	val |= reboot_mode;
-	sprd_adi_write(sadi, sadi->slave_pbase + PMIC_RST_STATUS, val);
+	sprd_adi_write(sadi, sadi->slave_pbase + sadi->data->rst_sts, val);
 
 	/* Enable the interface clock of the watchdog */
-	sprd_adi_read(sadi, sadi->slave_pbase + PMIC_MODULE_EN, &val);
+	sprd_adi_read(sadi, sadi->slave_pbase + sadi->data->wdt_en, &val);
 	val |= BIT_WDG_EN;
-	sprd_adi_write(sadi, sadi->slave_pbase + PMIC_MODULE_EN, val);
+	sprd_adi_write(sadi, sadi->slave_pbase + sadi->data->wdt_en, val);
 
 	/* Enable the work clock of the watchdog */
-	sprd_adi_read(sadi, sadi->slave_pbase + PMIC_CLK_EN, &val);
+	sprd_adi_read(sadi, sadi->slave_pbase + sadi->data->wdt_clk, &val);
 	val |= BIT_WDG_EN;
-	sprd_adi_write(sadi, sadi->slave_pbase + PMIC_CLK_EN, val);
+	sprd_adi_write(sadi, sadi->slave_pbase + sadi->data->wdt_clk, val);
+
+	wdt_base = sadi->slave_pbase + sadi->data->wdt_base;
 
 	/* Unlock the watchdog */
-	sprd_adi_write(sadi, sadi->slave_pbase + REG_WDG_LOCK, WDG_UNLOCK_KEY);
+	sprd_adi_write(sadi, wdt_base + REG_WDG_LOCK, WDG_UNLOCK_KEY);
 
-	sprd_adi_read(sadi, sadi->slave_pbase + REG_WDG_CTRL, &val);
+	sprd_adi_read(sadi, wdt_base + REG_WDG_CTRL, &val);
 	val |= BIT_WDG_NEW;
-	sprd_adi_write(sadi, sadi->slave_pbase + REG_WDG_CTRL, val);
+	sprd_adi_write(sadi, wdt_base + REG_WDG_CTRL, val);
 
 	/* Load the watchdog timeout value, 50ms is always enough. */
-	sprd_adi_write(sadi, sadi->slave_pbase + REG_WDG_LOAD_HIGH, 0);
-	sprd_adi_write(sadi, sadi->slave_pbase + REG_WDG_LOAD_LOW,
+	sprd_adi_write(sadi, wdt_base + REG_WDG_LOAD_LOW,
 		       WDG_LOAD_VAL & WDG_LOAD_MASK);
+	sprd_adi_write(sadi, wdt_base + REG_WDG_LOAD_HIGH, 0);
 
 	/* Start the watchdog to reset system */
-	sprd_adi_read(sadi, sadi->slave_pbase + REG_WDG_CTRL, &val);
+	sprd_adi_read(sadi, wdt_base + REG_WDG_CTRL, &val);
 	val |= BIT_WDG_RUN | BIT_WDG_RST;
-	sprd_adi_write(sadi, sadi->slave_pbase + REG_WDG_CTRL, val);
+	sprd_adi_write(sadi, wdt_base + REG_WDG_CTRL, val);
 
-	/* Lock the watchdog */
-	sprd_adi_write(sadi, sadi->slave_pbase + REG_WDG_LOCK, ~WDG_UNLOCK_KEY);
+	sprd_adi_write(sadi, wdt_base + REG_WDG_LOCK, ~WDG_UNLOCK_KEY);
 
 	mdelay(1000);
 
@@ -458,6 +526,7 @@ static void sprd_adi_hw_init(struct sprd_adi *sadi)
 static int sprd_adi_probe(struct platform_device *pdev)
 {
 	struct device_node *np = pdev->dev.of_node;
+	const struct sprd_adi_variant_data *data;
 	struct spi_controller *ctlr;
 	struct sprd_adi *sadi;
 	struct resource *res;
@@ -467,6 +536,12 @@ static int sprd_adi_probe(struct platform_device *pdev)
 	if (!np) {
 		dev_err(&pdev->dev, "can not find the adi bus node\n");
 		return -ENODEV;
+	}
+
+	data = of_device_get_match_data(&pdev->dev);
+	if (!data) {
+		dev_err(&pdev->dev, "no matching driver data found\n");
+		return -EINVAL;
 	}
 
 	pdev->id = of_alias_get_id(np, "spi");
@@ -486,14 +561,15 @@ static int sprd_adi_probe(struct platform_device *pdev)
 		goto put_ctlr;
 	}
 
-	sadi->slave_vbase = (unsigned long)sadi->base + ADI_SLAVE_OFFSET;
-	sadi->slave_pbase = res->start + ADI_SLAVE_OFFSET;
+	sadi->slave_vbase = (__force unsigned long)sadi->base +
+			    data->channel_offset;
+	sadi->slave_pbase = res->start + data->channel_offset;
 	sadi->ctlr = ctlr;
 	sadi->dev = &pdev->dev;
+	sadi->data = data;
 	ret = of_hwspin_lock_get_id(np, 0);
 	if (ret > 0 || (IS_ENABLED(CONFIG_HWSPINLOCK) && ret == 0)) {
-		sadi->hwlock =
-			devm_hwspin_lock_request_specific(&pdev->dev, ret);
+		sadi->hwlock = devm_hwspin_lock_request_specific(&pdev->dev, ret);
 		if (!sadi->hwlock) {
 			ret = -ENXIO;
 			goto put_ctlr;
@@ -504,8 +580,7 @@ static int sprd_adi_probe(struct platform_device *pdev)
 			dev_info(&pdev->dev, "no hardware spinlock supplied\n");
 			break;
 		default:
-			dev_err(&pdev->dev,
-				"failed to find hwlock id, %d\n", ret);
+			dev_err(&pdev->dev, "failed to find hwlock id, %d\n", ret);
 			/* fall-through */
 		case -EPROBE_DEFER:
 			goto put_ctlr;
@@ -513,7 +588,9 @@ static int sprd_adi_probe(struct platform_device *pdev)
 	}
 
 	sprd_adi_hw_init(sadi);
-	sprd_adi_set_wdt_rst_mode(sadi);
+
+	if (data->pmic_wdt_support)
+		sprd_adi_set_wdt_rst_mode(sadi);
 
 	ctlr->dev.of_node = pdev->dev.of_node;
 	ctlr->bus_num = pdev->id;
@@ -528,12 +605,14 @@ static int sprd_adi_probe(struct platform_device *pdev)
 		goto put_ctlr;
 	}
 
-	sadi->restart_handler.notifier_call = sprd_adi_restart_handler;
-	sadi->restart_handler.priority = 128;
-	ret = register_restart_handler(&sadi->restart_handler);
-	if (ret) {
-		dev_err(&pdev->dev, "can not register restart handler\n");
-		goto put_ctlr;
+	if (data->pmic_wdt_support) {
+		sadi->restart_handler.notifier_call = sprd_adi_restart_handler;
+		sadi->restart_handler.priority = 128;
+		ret = register_restart_handler(&sadi->restart_handler);
+		if (ret) {
+			dev_err(&pdev->dev, "can not register restart handler\n");
+			goto put_ctlr;
+		}
 	}
 
 	return 0;
@@ -552,9 +631,72 @@ static int sprd_adi_remove(struct platform_device *pdev)
 	return 0;
 }
 
+static struct sprd_adi_variant_data sc9860_data = {
+	.read_check = sprd_adi_read_check,
+	.channel_offset = ADI_CHANNEL_OFFSET,
+	.pmic_wdt_support = true,
+	.wdt_base = PMIC_WDT_BASE,
+	.rst_sts = PMIC_RST_STATUS,
+	.wdt_en = PMIC_MODULE_EN,
+	.wdt_clk = PMIC_CLK_EN,
+};
+
+static struct sprd_adi_variant_data sharkl5_data = {
+	.read_check = sprd_adi_read_check,
+	.channel_offset = ADI_15BIT_CHANNEL_OFFSET,
+	.pmic_wdt_support = true,
+	.wdt_base = SC2730_WDT_BASE,
+	.rst_sts = SC2730_RST_STATUS,
+	.wdt_en = SC2730_MODULE_EN,
+	.wdt_clk = SC2730_CLK_EN,
+};
+
+static struct sprd_adi_variant_data sharkl3_data = {
+	.read_check = sprd_adi_read_check,
+	.channel_offset = ADI_CHANNEL_OFFSET,
+	.pmic_wdt_support = true,
+	.wdt_base = SC2721_WDT_BASE,
+	.rst_sts = SC2721_RST_STATUS,
+	.wdt_en = SC2721_MODULE_EN,
+	.wdt_clk = SC2721_CLK_EN,
+};
+
+struct sprd_adi_variant_data pike2_data = {
+	.read_check = sprd_adi_read_check,
+	.channel_offset = ADI_CHANNEL_OFFSET,
+	.pmic_wdt_support = true,
+	.wdt_base = SC2720_WDT_BASE,
+	.rst_sts = SC2720_RST_STATUS,
+	.wdt_en = SC2720_MODULE_EN,
+	.wdt_clk = SC2720_CLK_EN,
+};
+
+static struct sprd_adi_variant_data qogirl6_data = {
+	.write_wait = sprd_adi_write_wait,
+	.channel_offset = ADI_15BIT_CHANNEL_OFFSET,
+	.pmic_wdt_support = false,
+};
+
 static const struct of_device_id sprd_adi_of_match[] = {
 	{
 		.compatible = "sprd,sc9860-adi",
+		.data = &sc9860_data,
+	},
+	{
+		.compatible = "sprd,sharkl5-adi",
+		.data = &sharkl5_data,
+	},
+	{
+		.compatible = "sprd,sharkl3-adi",
+		.data = &sharkl3_data,
+	},
+	{
+		.compatible = "sprd,pike2-adi",
+		.data = &pike2_data,
+	},
+	{
+		.compatible = "sprd,qogirl6-adi-r5p1",
+		.data = &qogirl6_data,
 	},
 	{ },
 };

@@ -54,4 +54,5 @@ obj-$(CONFIG_MTK_THERMAL)	+= mtk_thermal.o
 obj-$(CONFIG_GENERIC_ADC_THERMAL)	+= thermal-generic-adc.o
 obj-$(CONFIG_ZX2967_THERMAL)	+= zx2967_thermal.o
 obj-$(CONFIG_UNIPHIER_THERMAL)	+= uniphier_thermal.o
+obj-$(CONFIG_SPRD_DEDICATE_THERMAL) += sprd_dedicate_thm.o
 obj-$(CONFIG_SPRD_THERMAL)	+= sprd_thermal.o

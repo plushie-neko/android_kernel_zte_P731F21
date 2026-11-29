@@ -1261,6 +1261,8 @@ static const struct dev_pm_ops sc27xx_fgu_pm_ops = {
 
 static const struct of_device_id sc27xx_fgu_of_match[] = {
 	{ .compatible = "sprd,sc2731-fgu", },
+	{ .compatible = "sprd,sc2720-fgu", },
+	{ .compatible = "sprd,sc27xx-fgu", },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, sc27xx_fgu_of_match);

@@ -69,6 +69,12 @@ struct sprd_efuse {
 	const struct sprd_efuse_variant_data *data;
 };
 
+static const struct sprd_efuse_variant_data pike2_data = {
+	.blk_nums = 47,
+	.blk_offset = 36,
+	.blk_double = true,
+};
+
 static const struct sprd_efuse_variant_data ums312_data = {
 	.blk_nums = SPRD_EFUSE_NORMAL_BLOCK_NUMS,
 	.blk_offset = SPRD_EFUSE_NORMAL_BLOCK_OFFSET,
@@ -423,6 +429,7 @@ static int sprd_efuse_probe(struct platform_device *pdev)
 
 static const struct of_device_id sprd_efuse_of_match[] = {
 	{ .compatible = "sprd,ums312-efuse", .data = &ums312_data },
+	{ .compatible = "sprd,pike2-efuse", .data = &pike2_data },
 	{ }
 };
 
