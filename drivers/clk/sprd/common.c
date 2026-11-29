@@ -74,6 +74,9 @@ int sprd_clk_probe(struct device *dev, struct clk_hw_onecell_data *clkhw)
 {
 	int i, ret;
 	struct clk_hw *hw;
+	struct device_node *node = dev->of_node;
+	struct regmap *enable_regmap, *power_regmap;
+	u32 syscon_args[2];
 
 	for (i = 0; i < clkhw->num; i++) {
 		const char *name;
@@ -92,10 +95,40 @@ int sprd_clk_probe(struct device *dev, struct clk_hw_onecell_data *clkhw)
 	}
 
 	ret = devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get, clkhw);
-	if (ret)
+	if (ret) {
 		dev_err(dev, "Failed to add clock provider\n");
+		return ret;
+	}
 
-	return ret;
+	enable_regmap = syscon_regmap_lookup_by_name(node, "enable");
+	if (!IS_ERR(enable_regmap)) {
+		ret = syscon_get_args_by_name(node, "enable", 2, syscon_args);
+		if (ret != 2) {
+			dev_err(dev, "%s has enable prop, but args less than 2\n",
+				node->name);
+			return -EINVAL;
+		}
+		ret = regmap_update_bits(enable_regmap, syscon_args[0],
+					 syscon_args[1], 0);
+		if (ret)
+			return ret;
+	}
+
+	power_regmap = syscon_regmap_lookup_by_name(node, "power");
+	if (!IS_ERR(power_regmap)) {
+		ret = syscon_get_args_by_name(node, "power", 2, syscon_args);
+		if (ret != 2) {
+			dev_err(dev, "%s has power prop, but args less than 2\n",
+				node->name);
+			return -EINVAL;
+		}
+		ret = regmap_update_bits(power_regmap, syscon_args[0],
+					 syscon_args[1], syscon_args[1]);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
 }
 EXPORT_SYMBOL_GPL(sprd_clk_probe);
 
