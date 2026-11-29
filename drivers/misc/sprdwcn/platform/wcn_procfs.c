@@ -154,7 +154,6 @@ static int mdbg_assert_read(int channel, struct mbuf_t *head,
 
 	return 0;
 }
-EXPORT_SYMBOL_GPL(mdbg_assert_read);
 
 static int mdbg_loopcheck_read(int channel, struct mbuf_t *head,
 			struct mbuf_t *tail, int num)
@@ -186,7 +185,6 @@ static int mdbg_loopcheck_read(int channel, struct mbuf_t *head,
 
 	return 0;
 }
-EXPORT_SYMBOL_GPL(mdbg_loopcheck_read);
 
 static int mdbg_at_cmd_read(int channel, struct mbuf_t *head,
 		     struct mbuf_t *tail, int num)
@@ -222,7 +220,6 @@ static int mdbg_at_cmd_read(int channel, struct mbuf_t *head,
 #endif
 	return 0;
 }
-EXPORT_SYMBOL_GPL(mdbg_at_cmd_read);
 
 #ifdef CONFIG_WCN_PCIE
 static int mdbg_tx_comptele_cb(int chn, int timeout)
