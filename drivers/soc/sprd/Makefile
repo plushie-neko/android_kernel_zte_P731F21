@@ -9,3 +9,4 @@ obj-$(CONFIG_SPRD_SYSDUMP) += debug/sysdump/
 obj-y				+= modem/
 obj-$(CONFIG_SPRD_WCN_DRIVERS)	+= wcn/
 obj-y += domain/
+obj-$(CONFIG_SPRD_CAMERA_DRIVERS) += camera/
