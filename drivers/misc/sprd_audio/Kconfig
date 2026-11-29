@@ -1,0 +1,14 @@
+menu "Spreadtrum Audio Assistant Modules"
+
+config SPRD_AUDIO_MEMORY_MANAGER
+	tristate "Sprd audio memory manager"
+	help
+	  Memory manager for Unisoc audio IRAM/DDR buffers.
+
+config SPRD_AUDIO_SAUDIO
+	tristate "Sprd saudio driver in call mode based on sipc"
+	depends on SPRD_SIPC && SND_PCM
+	help
+	  SAudio SIPC bridge connecting AP ALSA and CP voice/VoIP audio.
+
+endmenu

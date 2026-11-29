@@ -1,0 +1,2 @@
+obj-$(CONFIG_SPRD_AUDIO_MEMORY_MANAGER)	+= audiomem/
+obj-$(CONFIG_SPRD_AUDIO_SAUDIO)		+= saudio/
