@@ -430,12 +430,17 @@ static int sprd_dsi_find_panel(struct sprd_dsi *dsi)
 
 	/* search /lcds child node first */
 	lcds_node = of_find_node_by_path("/lcds");
-	for_each_child_of_node(lcds_node, child) {
-		panel = of_drm_find_panel(child);
-		if (panel) {
-			dsi->panel = panel;
-			return 0;
+	if (lcds_node) {
+		for_each_child_of_node(lcds_node, child) {
+			panel = of_drm_find_panel(child);
+			if (!IS_ERR_OR_NULL(panel)) {
+				of_node_put(child);
+				of_node_put(lcds_node);
+				dsi->panel = panel;
+				return 0;
+			}
 		}
+		of_node_put(lcds_node);
 	}
 
 	/*
@@ -444,7 +449,8 @@ static int sprd_dsi_find_panel(struct sprd_dsi *dsi)
 	 */
 	for_each_child_of_node(dev->of_node, child) {
 		panel = of_drm_find_panel(child);
-		if (panel) {
+		if (!IS_ERR_OR_NULL(panel)) {
+			of_node_put(child);
 			dsi->panel = panel;
 			return 0;
 		}
