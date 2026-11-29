@@ -106,3 +106,5 @@ endif
 
 obj-$(CONFIG_MMC_SDHCI_XENON)	+= sdhci-xenon-driver.o
 sdhci-xenon-driver-y		+= sdhci-xenon.o sdhci-xenon-phy.o
+obj-$(CONFIG_MMC_SPRD_SDHCR10)	+= sprd-sdhcr10.o
+obj-$(CONFIG_MMC_SPRD_BOOTDEVICE)	+= sprd-proc-bootdevice.o

@@ -628,6 +628,18 @@ config MMC_SDRICOH_CS
 	  To compile this driver as a module, choose M here: the
 	  module will be called sdricoh_cs.
 
+config MMC_SPRD_SDHCR10
+	tristate "Spreadtrum SDHC R10 host controller (pike2/SC7731E)"
+	depends on ARCH_SPRD || COMPILE_TEST
+	depends on OF
+	help
+	  This selects Spreadtrum SDHC R10 eMMC/SD controller support.
+
+config MMC_SPRD_BOOTDEVICE
+	bool "Spreadtrum /proc/bootdevice eMMC info"
+	depends on MMC_SPRD_SDHCR10 || MMC_SDHCI_SPRD
+	default y
+
 config MMC_SDHCI_SPRD
 	tristate "Spreadtrum SDIO host Controller"
 	depends on ARCH_SPRD
