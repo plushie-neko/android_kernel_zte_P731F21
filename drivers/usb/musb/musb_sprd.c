@@ -609,8 +609,8 @@ static int musb_sprd_resume_child(struct device *dev, void *data)
 	int ret;
 
 	ret = pm_runtime_get_sync(dev);
-	if (ret) {
-		dev_err(dev, "musb child device enters resume failed!!!\n");
+	if (ret < 0) {
+		dev_err(dev, "musb child device enters resume failed (%d)!!!\n", ret);
 		return ret;
 	}
 
@@ -792,7 +792,7 @@ static void sprd_musb_work(struct work_struct *work)
 		}
 
 		ret = pm_runtime_get_sync(glue->dev);
-		if (ret) {
+		if (ret < 0) {
 			spin_lock_irqsave(&glue->lock, flags);
 			glue->dr_mode = USB_DR_MODE_UNKNOWN;
 			spin_unlock_irqrestore(&glue->lock, flags);
@@ -800,8 +800,7 @@ static void sprd_musb_work(struct work_struct *work)
 			goto end;
 		}
 
-		ret = device_for_each_child(glue->dev, NULL,
-			musb_sprd_resume_child);
+		ret = musb_sprd_resume_child(&glue->musb->dev, NULL);
 		if (ret) {
 			pm_runtime_put_sync(glue->dev);
 			spin_lock_irqsave(&glue->lock, flags);
@@ -813,8 +812,7 @@ static void sprd_musb_work(struct work_struct *work)
 
 		ret = musb_reset_all_fifo_2_default(musb);
 		if (ret) {
-			device_for_each_child(glue->dev, NULL,
-					      musb_sprd_suspend_child);
+			musb_sprd_suspend_child(&glue->musb->dev, NULL);
 			pm_runtime_put_sync(glue->dev);
 			spin_lock_irqsave(&glue->lock, flags);
 			glue->dr_mode = USB_DR_MODE_UNKNOWN;
@@ -875,8 +873,7 @@ static void sprd_musb_work(struct work_struct *work)
 		musb->shutdowning = 0;
 		musb->offload_used = false;
 
-		ret = device_for_each_child(glue->dev, NULL,
-					musb_sprd_suspend_child);
+		ret = musb_sprd_suspend_child(&glue->musb->dev, NULL);
 		if (ret) {
 			dev_err(glue->dev, "musb core suspend failed!\n");
 			goto end;
