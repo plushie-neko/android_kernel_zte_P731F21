@@ -54,5 +54,6 @@ extern int ion_free(struct ion_buffer *buffer);
 extern int ion_heap_cleanup(struct ion_heap *heap);
 
 u64 ion_get_total_heap_bytes(void);
+struct device *ion_get_device(void);
 
 #endif /* _ION_PRIVATE_H */

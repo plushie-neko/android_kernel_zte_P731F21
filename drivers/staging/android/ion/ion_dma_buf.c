@@ -6,6 +6,7 @@
  */
 
 #include <linux/device.h>
+#include <linux/dma-mapping.h>
 #include <linux/mm.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
@@ -172,11 +173,29 @@ static int ion_dma_buf_begin_cpu_access(struct dma_buf *dmabuf,
 	if (!(buffer->flags & ION_FLAG_CACHED))
 		goto unlock;
 
-	list_for_each_entry(a, &buffer->attachments, list) {
-		if (!a->mapped)
-			continue;
-		dma_sync_sg_for_cpu(a->dev, a->table->sgl, a->table->nents,
-				    direction);
+	{
+		bool synced = false;
+
+		list_for_each_entry(a, &buffer->attachments, list) {
+			if (!a->mapped)
+				continue;
+			dma_sync_sg_for_cpu(a->dev, a->table->sgl,
+					    a->table->nents, direction);
+			synced = true;
+		}
+		if (!synced && buffer->sg_table && buffer->sg_table->sgl) {
+			struct device *dev = ion_get_device();
+			struct scatterlist *sg;
+			int i;
+
+			if (dev) {
+				for_each_sg(buffer->sg_table->sgl, sg,
+					    buffer->sg_table->nents, i)
+					dma_sync_single_for_cpu(dev,
+						sg_phys(sg), sg->length,
+						direction);
+			}
+		}
 	}
 
 unlock:
@@ -217,11 +236,29 @@ static int ion_dma_buf_end_cpu_access(struct dma_buf *dmabuf,
 	if (!(buffer->flags & ION_FLAG_CACHED))
 		goto unlock;
 
-	list_for_each_entry(a, &buffer->attachments, list) {
-		if (!a->mapped)
-			continue;
-		dma_sync_sg_for_device(a->dev, a->table->sgl, a->table->nents,
-				       direction);
+	{
+		bool synced = false;
+
+		list_for_each_entry(a, &buffer->attachments, list) {
+			if (!a->mapped)
+				continue;
+			dma_sync_sg_for_device(a->dev, a->table->sgl,
+					       a->table->nents, direction);
+			synced = true;
+		}
+		if (!synced && buffer->sg_table && buffer->sg_table->sgl) {
+			struct device *dev = ion_get_device();
+			struct scatterlist *sg;
+			int i;
+
+			if (dev) {
+				for_each_sg(buffer->sg_table->sgl, sg,
+					    buffer->sg_table->nents, i)
+					dma_sync_single_for_device(dev,
+						sg_phys(sg), sg->length,
+						direction);
+			}
+		}
 	}
 unlock:
 	mutex_unlock(&buffer->lock);

@@ -90,6 +90,12 @@ struct ion_allocation_data {
 	__u32 unused;
 };
 
+struct ion_phy_data {
+	__u32 fd;
+	__u64 len;
+	__u64 addr;
+};
+
 #define MAX_HEAP_NAME			32
 
 /**
@@ -147,4 +153,10 @@ struct ion_heap_query {
  */
 #define ION_IOC_ABI_VERSION    _IOR(ION_IOC_MAGIC, 9, \
 					__u32)
+
+#define ION_IOC_PHY		_IOWR(ION_IOC_MAGIC, 9, \
+					struct ion_phy_data)
+
+#define ION_IOC_VERSION		_IOWR(ION_IOC_MAGIC, 10, \
+					struct ion_allocation_data)
 #endif /* _UAPI_LINUX_ION_H */

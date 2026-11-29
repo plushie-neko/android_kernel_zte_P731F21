@@ -11,6 +11,7 @@
 #include <linux/debugfs.h>
 #include <linux/device.h>
 #include <linux/dma-buf.h>
+#include <linux/dma-mapping.h>
 #include <linux/err.h>
 #include <linux/export.h>
 #include <linux/file.h>
@@ -30,6 +31,33 @@
 #define ION_CURRENT_ABI_VERSION  2
 
 static struct ion_device *internal_dev;
+
+struct device *ion_get_device(void)
+{
+	return internal_dev ? internal_dev->dev.this_device : NULL;
+}
+
+static int ion_phys(int fd, unsigned long *phys_addr, size_t *size)
+{
+	struct dma_buf *dmabuf;
+	struct ion_buffer *buffer;
+
+	dmabuf = dma_buf_get(fd);
+	if (IS_ERR_OR_NULL(dmabuf))
+		return -EPERM;
+
+	buffer = dmabuf->priv;
+	if (!buffer || !buffer->sg_table || !buffer->sg_table->sgl) {
+		dma_buf_put(dmabuf);
+		return -EINVAL;
+	}
+
+	*phys_addr = sg_phys(buffer->sg_table->sgl);
+	*size = buffer->size;
+	dma_buf_put(dmabuf);
+
+	return 0;
+}
 
 /* Entry into ION allocator for rest of the kernel */
 struct dma_buf *ion_alloc(size_t len, unsigned int heap_id_mask,
@@ -142,6 +170,7 @@ out:
 union ion_ioctl_arg {
 	struct ion_allocation_data allocation;
 	struct ion_heap_query query;
+	struct ion_phy_data phy;
 	u32 ion_abi_version;
 };
 
@@ -203,6 +232,20 @@ static long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	}
 	case ION_IOC_HEAP_QUERY:
 		ret = ion_query_heaps(&data.query);
+		break;
+	case ION_IOC_PHY:
+	{
+		unsigned long addr = 0;
+		size_t len = 0;
+
+		ret = ion_phys(data.phy.fd, &addr, &len);
+		if (!ret) {
+			data.phy.addr = addr;
+			data.phy.len = len;
+		}
+		break;
+	}
+	case ION_IOC_VERSION:
 		break;
 	case ION_IOC_ABI_VERSION:
 		data.ion_abi_version = ION_CURRENT_ABI_VERSION;
@@ -499,6 +542,7 @@ static int ion_device_create(void)
 		pr_err("ion: failed to register misc device.\n");
 		goto err_reg;
 	}
+	dma_coerce_mask_and_coherent(idev->dev.this_device, DMA_BIT_MASK(64));
 
 	ret = ion_init_sysfs();
 	if (ret) {

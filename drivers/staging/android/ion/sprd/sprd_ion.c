@@ -208,7 +208,7 @@ void *sprd_ion_map_kernel(struct dma_buf *dmabuf, unsigned long offset)
 		return ERR_PTR(-EINVAL);
 
 	dma_buf_begin_cpu_access(dmabuf, DMA_BIDIRECTIONAL);
-	vaddr = dma_buf_vmap(dmabuf);
+	vaddr = dma_buf_kmap(dmabuf, offset);
 
 	return vaddr;
 }
@@ -219,7 +219,7 @@ int sprd_ion_unmap_kernel(struct dma_buf *dmabuf, unsigned long offset)
 	if (!dmabuf)
 		return -EINVAL;
 
-	dma_buf_vunmap(dmabuf, NULL);
+	dma_buf_kunmap(dmabuf, offset, NULL);
 	dma_buf_end_cpu_access(dmabuf, DMA_BIDIRECTIONAL);
 
 	return 0;
