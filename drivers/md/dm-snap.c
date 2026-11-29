@@ -793,7 +793,7 @@ static int dm_add_exception(void *context, chunk_t old, chunk_t new)
 static uint32_t __minimum_chunk_size(struct origin *o)
 {
 	struct dm_snapshot *snap;
-	unsigned chunk_size = 0;
+	unsigned chunk_size = rounddown_pow_of_two(UINT_MAX);
 
 	if (o)
 		list_for_each_entry(snap, &o->snapshots, list)
@@ -1068,10 +1068,11 @@ static void error_bios(struct bio *bio);
 static int flush_data(struct dm_snapshot *s)
 {
 	struct bio *flush_bio = &s->flush_bio;
-	bio_reset(flush_bio);
 
+	bio_reset(flush_bio);
 	bio_set_dev(flush_bio, s->origin->bdev);
 	flush_bio->bi_opf = REQ_OP_WRITE | REQ_PREFLUSH;
+
 	return submit_bio_wait(flush_bio);
 }
 
@@ -1285,6 +1286,7 @@ static int snapshot_ctr(struct dm_target *ti, unsigned int argc, char **argv)
 
 	if (!s->store->chunk_size) {
 		ti->error = "Chunk size not set";
+		r = -EINVAL;
 		goto bad_read_metadata;
 	}
 
@@ -1413,6 +1415,8 @@ static void snapshot_dtr(struct dm_target *ti)
 	bio_uninit(&s->flush_bio);
 
 	mutex_destroy(&s->lock);
+
+	bio_uninit(&s->flush_bio);
 
 	dm_put_device(ti, s->cow);
 
