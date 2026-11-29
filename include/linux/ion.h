@@ -19,6 +19,20 @@
 #include <linux/shrinker.h>
 #include <linux/types.h>
 #include <uapi/linux/ion.h>
+#include <linux/sprd_iommu.h>
+
+#define ION_HEAP_TYPE_CARVEOUT ION_HEAP_TYPE_DMA
+#define ion_phys_addr_t phys_addr_t
+
+struct ion_platform_heap {
+	enum ion_heap_type type;
+	unsigned int id;
+	const char *name;
+	phys_addr_t base;
+	size_t size;
+	phys_addr_t align;
+	void *priv;
+};
 
 /**
  * struct ion_buffer - metadata for a particular buffer
@@ -47,6 +61,7 @@ struct ion_buffer {
 	void *vaddr;
 	struct sg_table *sg_table;
 	struct list_head attachments;
+	int iomap_cnt[SPRD_IOMMU_MAX];
 };
 
 /**
@@ -416,4 +431,6 @@ static inline size_t ion_query_heaps_kernel(struct ion_heap_data *hdata,
 	return 0;
 }
 #endif /* CONFIG_ION */
+struct ion_heap *ion_carveout_heap_create(struct ion_platform_heap *heap_data);
+
 #endif /* _ION_KERNEL_H */

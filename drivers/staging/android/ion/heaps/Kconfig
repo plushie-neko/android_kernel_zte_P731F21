@@ -13,3 +13,15 @@ config ION_CMA_HEAP
 	  Choose this option to enable CMA heaps with Ion. This heap is backed
 	  by the Contiguous Memory Allocator (CMA). If your system has these
 	  regions, you should say Y here.
+
+config ION_CARVEOUT_HEAP
+	bool "Ion carveout heap support"
+	depends on ION
+	help
+	  Choose this option to enable carveout heaps with Ion.
+
+config ION_SPRD
+	bool "Spreadtrum Ion driver"
+	depends on ION && ION_CARVEOUT_HEAP
+	help
+	  Choose this option to enable Spreadtrum DT-based Ion carveout heaps.

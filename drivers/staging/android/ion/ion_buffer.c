@@ -14,6 +14,9 @@
 #define CREATE_TRACE_POINTS
 #include "ion_trace.h"
 #include "ion_private.h"
+#ifdef CONFIG_SPRD_IOMMU
+#include <linux/sprd_iommu.h>
+#endif
 
 static atomic_long_t total_heap_bytes;
 
@@ -213,6 +216,9 @@ void ion_buffer_release(struct ion_buffer *buffer)
 		ion_heap_unmap_kernel(buffer->heap, buffer);
 	}
 	buffer->heap->ops->free(buffer);
+#ifdef CONFIG_SPRD_IOMMU
+	sprd_iommu_notifier_call_chain((void *)buffer);
+#endif
 	spin_lock(&buffer->heap->stat_lock);
 	buffer->heap->num_of_buffers--;
 	buffer->heap->num_of_alloc_bytes -= buffer->size;

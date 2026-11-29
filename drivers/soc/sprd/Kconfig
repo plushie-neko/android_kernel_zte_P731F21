@@ -8,3 +8,5 @@ config SPRD_PIKE2_SLEEP
 	depends on ARCH_SPRD
 	help
 	  Enable Pike2 deep sleep low-power controller support.
+
+source "drivers/soc/sprd/iommu/Kconfig"
