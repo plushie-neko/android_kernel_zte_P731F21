@@ -1242,6 +1242,8 @@ static int charger_extcon_notifier(struct notifier_block *self,
 static int charger_extcon_init(struct charger_manager *cm,
 		struct charger_cable *cable)
 {
+	struct extcon_dev *edev;
+	unsigned int cable_id = EXTCON_USB;
 	int ret;
 
 	/*
@@ -1251,14 +1253,35 @@ static int charger_extcon_init(struct charger_manager *cm,
 	 */
 	INIT_WORK(&cable->wq, charger_extcon_work);
 	cable->nb.notifier_call = charger_extcon_notifier;
-	ret = extcon_register_interest(&cable->extcon_dev,
-			cable->extcon_name, cable->name, &cable->nb);
-	if (ret < 0) {
-		pr_info("Cannot register extcon_dev for %s(cable: %s)\n",
+
+	edev = extcon_get_extcon_dev(cable->extcon_name);
+	if (IS_ERR_OR_NULL(edev)) {
+		pr_info("Cannot find extcon_dev for %s(cable: %s)\n",
 			cable->extcon_name, cable->name);
+		return -EPROBE_DEFER;
 	}
 
-	return ret;
+	if (cable->name) {
+		if (!strcmp(cable->name, "USB-HOST"))
+			cable_id = EXTCON_USB_HOST;
+		else if (!strcmp(cable->name, "TA") ||
+			 !strcmp(cable->name, "FAST-CHARGER"))
+			cable_id = EXTCON_CHG_USB_DCP;
+		else if (!strcmp(cable->name, "SLOW-CHARGER"))
+			cable_id = EXTCON_CHG_USB_SLOW;
+	}
+
+	cable->extcon_dev.edev = edev;
+	cable->extcon_dev.cable_index = cable_id;
+	ret = devm_extcon_register_notifier(cm->dev, edev, cable_id, &cable->nb);
+	if (ret < 0) {
+		pr_info("Cannot register extcon_dev for %s(cable: %s): %d\n",
+			cable->extcon_name, cable->name, ret);
+		return ret;
+	}
+
+	cable->attached = extcon_get_state(edev, cable_id) > 0;
+	return 0;
 }
 
 /**
