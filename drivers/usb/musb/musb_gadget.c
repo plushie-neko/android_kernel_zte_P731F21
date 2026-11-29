@@ -1648,6 +1648,9 @@ static void musb_pullup(struct musb *musb, int is_on)
 		if (!is_host_active(musb))
 			musb->xceiv->otg->state = OTG_STATE_UNDEFINED;
 	} else {
+		if (!is_host_active(musb) &&
+		    musb->xceiv->otg->state == OTG_STATE_UNDEFINED)
+			musb->xceiv->otg->state = OTG_STATE_B_IDLE;
 		musb_writeb(musb->mregs, MUSB_INTRUSBE, 0xf6);
 		musb->shutdowning = 0;
 	}

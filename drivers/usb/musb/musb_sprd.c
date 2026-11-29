@@ -1197,6 +1197,33 @@ static int musb_sprd_probe(struct platform_device *pdev)
 	if (of_property_read_bool(node, "multipoint"))
 		pdata.config->multipoint = true;
 
+	/*  GPIOs now */
+	glue->vbus_irq = -1;
+	glue->dev = &pdev->dev;
+
+	/* Look up extcon phandles BEFORE registering musb-hdrc so -EPROBE_DEFER
+	 * does not consume PLATFORM_DEVID_AUTO id 0 (userspace expects musb-hdrc.0.auto).
+	 */
+	if (of_property_read_bool(node, "extcon")) {
+		glue->edev = extcon_get_edev_by_phandle(glue->dev, 0);
+		if (IS_ERR(glue->edev)) {
+			ret = PTR_ERR(glue->edev);
+			if (ret != -EPROBE_DEFER)
+				dev_err(dev, "failed to find vbus extcon device.\n");
+			goto err_core_clk;
+		}
+
+		glue->id_edev = extcon_get_edev_by_phandle(glue->dev, 1);
+		if (IS_ERR(glue->id_edev)) {
+			if (PTR_ERR(glue->id_edev) == -EPROBE_DEFER) {
+				ret = -EPROBE_DEFER;
+				goto err_core_clk;
+			}
+			glue->id_edev = NULL;
+			dev_info(dev, "No separate ID extcon device.\n");
+		}
+	}
+
 	glue->musb = platform_device_register_full(&pinfo);
 	if (IS_ERR(glue->musb)) {
 		ret = PTR_ERR(glue->musb);
@@ -1204,18 +1231,7 @@ static int musb_sprd_probe(struct platform_device *pdev)
 		goto err_core_clk;
 	}
 
-	/*  GPIOs now */
-	glue->vbus_irq = -1;
-	glue->dev = &pdev->dev;
-
-	/* get vbus/id gpios extcon device */
-	if (of_property_read_bool(node, "extcon")) {
-		glue->edev = extcon_get_edev_by_phandle(glue->dev, 0);
-		if (IS_ERR(glue->edev)) {
-			ret = PTR_ERR(glue->edev);
-			dev_err(dev, "failed to find vbus extcon device.\n");
-			goto err_glue_musb;
-		}
+	if (glue->edev) {
 		glue->vbus_nb.notifier_call = musb_sprd_vbus_notifier;
 		ret = extcon_register_notifier(glue->edev, EXTCON_USB,
 						&glue->vbus_nb);
@@ -1223,12 +1239,6 @@ static int musb_sprd_probe(struct platform_device *pdev)
 			dev_err(dev,
 				"failed to register extcon USB notifier.\n");
 			goto err_glue_musb;
-		}
-
-		glue->id_edev = extcon_get_edev_by_phandle(glue->dev, 1);
-		if (IS_ERR(glue->id_edev)) {
-			glue->id_edev = NULL;
-			dev_info(dev, "No separate ID extcon device.\n");
 		}
 
 		glue->id_nb.notifier_call = musb_sprd_id_notifier;

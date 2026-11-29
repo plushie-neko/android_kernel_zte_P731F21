@@ -986,6 +986,9 @@ static void musb_handle_intr_reset(struct musb *musb)
 			musb->xceiv->otg->state = OTG_STATE_B_PERIPHERAL;
 			musb_g_reset(musb);
 			break;
+#ifdef CONFIG_USB_MUSB_SPRD
+		case OTG_STATE_UNDEFINED:
+#endif
 		case OTG_STATE_B_IDLE:
 			musb->xceiv->otg->state = OTG_STATE_B_PERIPHERAL;
 			/* FALLTHROUGH */
@@ -1184,6 +1187,9 @@ void musb_start(struct musb *musb)
 
 	musb_platform_enable(musb);
 	musb_writeb(regs, MUSB_DEVCTL, devctl);
+#ifdef CONFIG_USB_MUSB_SPRD
+	musb_enable_interrupts(musb);
+#endif
 }
 
 /*
@@ -2052,7 +2058,9 @@ static void musb_irq_work(struct work_struct *data)
 		return;
 	}
 
+#ifndef CONFIG_USB_MUSB_SPRD
 	musb_pm_runtime_check_session(musb);
+#endif
 
 	if (musb->xceiv->otg->state != musb->xceiv_old_state) {
 		musb->xceiv_old_state = musb->xceiv->otg->state;
