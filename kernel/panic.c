@@ -386,7 +386,14 @@ void panic(const char *fmt, ...)
 		 */
 		if (panic_reboot_mode != REBOOT_UNDEFINED)
 			reboot_mode = panic_reboot_mode;
+#ifdef CONFIG_SPRD_EMERGENCY_RESTART
+		if (strstr(buf, "tos"))
+			machine_restart("tospanic");
+		else
+			machine_restart("panic");
+#else
 		emergency_restart();
+#endif
 	}
 #ifdef __sparc__
 	{

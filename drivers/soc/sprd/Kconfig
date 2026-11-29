@@ -25,3 +25,4 @@ config SPRD_PIKE2_SLEEP
 	  Enable Pike2 deep sleep low-power controller support.
 
 source "drivers/soc/sprd/iommu/Kconfig"
+source "drivers/soc/sprd/debug/sysdump/Kconfig"

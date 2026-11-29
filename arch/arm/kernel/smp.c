@@ -624,6 +624,10 @@ static void ipi_complete(unsigned int cpu)
 /*
  * Main handler for inter-processor interrupts
  */
+#ifdef CONFIG_SPRD_SYSDUMP
+extern void sysdump_ipi(struct pt_regs *regs);
+#endif
+
 asmlinkage void __exception_irq_entry do_IPI(int ipinr, struct pt_regs *regs)
 {
 	handle_IPI(ipinr, regs);
@@ -663,6 +667,9 @@ void handle_IPI(int ipinr, struct pt_regs *regs)
 
 	case IPI_CPU_STOP:
 		irq_enter();
+#ifdef CONFIG_SPRD_SYSDUMP
+		sysdump_ipi(regs);
+#endif
 		ipi_cpu_stop(cpu);
 		irq_exit();
 		break;

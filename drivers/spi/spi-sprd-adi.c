@@ -118,6 +118,7 @@
 #define HWRST_STATUS_FACTORYTEST	0xe0
 #define HWRST_STATUS_SECURITY	  	0x02
 #define HWRST_STATUS_WATCHDOG		0xf0
+#define HWRST_STATUS_SYSDUMP		0x200
 
 /* Use default timeout 50 ms that converts to watchdog values */
 #define WDG_LOAD_VAL			((50 * 1000) / 32768)
@@ -392,6 +393,9 @@ static void sprd_adi_set_wdt_rst_mode(struct sprd_adi *sadi)
 	/* Init watchdog reset mode */
 	sprd_adi_read(sadi, sadi->slave_pbase + sadi->data->rst_sts, &val);
 	val |= HWRST_STATUS_WATCHDOG;
+#if IS_ENABLED(CONFIG_SPRD_MINI_SYSDUMP)
+	val |= HWRST_STATUS_SYSDUMP;
+#endif
 	sprd_adi_write(sadi, sadi->slave_pbase + sadi->data->rst_sts, val);
 #endif
 }
