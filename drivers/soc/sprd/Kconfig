@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0
+menu "Spreadtrum SoC drivers"
+depends on ARCH_SPRD || COMPILE_TEST
+
+config SPRD_SYSTIMER
+	bool "Spreadtrum sysfrt system timer support"
+	default y
+
+endmenu

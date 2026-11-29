@@ -1262,6 +1262,7 @@ static int sprd_dma_remove(struct platform_device *pdev)
 
 static const struct of_device_id sprd_dma_match[] = {
 	{ .compatible = "sprd,sc9860-dma", },
+	{ .compatible = "sprd,pike2-dma", },
 	{},
 };
 MODULE_DEVICE_TABLE(of, sprd_dma_match);

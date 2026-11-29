@@ -220,6 +220,8 @@ static int sprd_timer_probe(struct platform_device *pdev)
 static const struct of_device_id sprd_timer_match_table[] = {
 	{ .compatible = "sprd,sc9860-suspend-timer" },
 	{ .compatible = "sprd,sc9860-timer" },
+	{ .compatible = "sprd,pike2-suspend-timer" },
+	{ .compatible = "sprd,pike2-timer" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, sprd_timer_match_table);
@@ -236,6 +238,9 @@ module_platform_driver(sprd_timer_driver);
 #else
 TIMER_OF_DECLARE(sc9860_timer, "sprd,sc9860-timer", sprd_timer_init);
 TIMER_OF_DECLARE(sc9860_persistent_timer, "sprd,sc9860-suspend-timer",
+		 sprd_suspend_timer_init);
+TIMER_OF_DECLARE(pike2_timer, "sprd,pike2-timer", sprd_timer_init);
+TIMER_OF_DECLARE(pike2_persistent_timer, "sprd,pike2-suspend-timer",
 		 sprd_suspend_timer_init);
 #endif
 

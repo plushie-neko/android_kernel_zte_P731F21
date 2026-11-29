@@ -123,6 +123,26 @@ static const struct sprd_eic_variant_data sc9860_eic_async_data = {
 	.num_eics = 8,
 };
 
+static const struct sprd_eic_variant_data pike2_eic_dbnc_data = {
+	.type = SPRD_EIC_DEBOUNCE,
+	.num_eics = SPRD_EIC_PER_BANK_NR * 2,
+};
+
+static const struct sprd_eic_variant_data pike2_eic_latch_data = {
+	.type = SPRD_EIC_LATCH,
+	.num_eics = SPRD_EIC_PER_BANK_NR * 2,
+};
+
+static const struct sprd_eic_variant_data pike2_eic_async_data = {
+	.type = SPRD_EIC_ASYNC,
+	.num_eics = SPRD_EIC_PER_BANK_NR * 2,
+};
+
+static const struct sprd_eic_variant_data pike2_eic_sync_data = {
+	.type = SPRD_EIC_SYNC,
+	.num_eics = SPRD_EIC_PER_BANK_NR * 2,
+};
+
 static const struct sprd_eic_variant_data sc9860_eic_sync_data = {
 	.type = SPRD_EIC_SYNC,
 	.num_eics = 8,
@@ -695,6 +715,22 @@ static const struct of_device_id sprd_eic_of_match[] = {
 	{
 		.compatible = "sprd,sc9860-eic-sync",
 		.data = &sc9860_eic_sync_data,
+	},
+	{
+		.compatible = "sprd,pike2-eic-debounce",
+		.data = &pike2_eic_dbnc_data,
+	},
+	{
+		.compatible = "sprd,pike2-eic-latch",
+		.data = &pike2_eic_latch_data,
+	},
+	{
+		.compatible = "sprd,pike2-eic-async",
+		.data = &pike2_eic_async_data,
+	},
+	{
+		.compatible = "sprd,pike2-eic-sync",
+		.data = &pike2_eic_sync_data,
 	},
 	{
 		/* end of list */

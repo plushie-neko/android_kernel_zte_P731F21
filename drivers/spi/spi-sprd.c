@@ -1064,6 +1064,7 @@ static const struct dev_pm_ops sprd_spi_pm_ops = {
 
 static const struct of_device_id sprd_spi_of_match[] = {
 	{ .compatible = "sprd,sc9860-spi", },
+	{ .compatible = "sprd,pike2-spi", },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, sprd_spi_of_match);
