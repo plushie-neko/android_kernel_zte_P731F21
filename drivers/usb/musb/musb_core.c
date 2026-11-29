@@ -1974,6 +1974,7 @@ ATTRIBUTE_GROUPS(musb);
  * Only called from musb_irq_work. If this ever needs to get called
  * elsewhere, proper locking must be implemented for musb->session.
  */
+#ifndef CONFIG_USB_MUSB_SPRD
 static void musb_pm_runtime_check_session(struct musb *musb)
 {
 	u8 devctl, s;
@@ -2044,6 +2045,7 @@ static void musb_pm_runtime_check_session(struct musb *musb)
 
 	musb->session = s;
 }
+#endif
 
 /* Only used to provide driver mode change events */
 static void musb_irq_work(struct work_struct *data)
