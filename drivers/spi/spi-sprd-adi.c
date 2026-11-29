@@ -714,7 +714,11 @@ static struct platform_driver sprd_adi_driver = {
 	.probe = sprd_adi_probe,
 	.remove = sprd_adi_remove,
 };
-module_platform_driver(sprd_adi_driver);
+static int __init sprd_adi_init(void)
+{
+	return platform_driver_register(&sprd_adi_driver);
+}
+arch_initcall(sprd_adi_init);
 
 MODULE_DESCRIPTION("Spreadtrum ADI Controller Driver");
 MODULE_AUTHOR("Baolin Wang <Baolin.Wang@spreadtrum.com>");

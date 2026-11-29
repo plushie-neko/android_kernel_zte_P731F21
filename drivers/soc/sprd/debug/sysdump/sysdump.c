@@ -1572,6 +1572,59 @@ void sysdump_sysctl_exit(void)
 #endif
 }
 
+#ifdef CONFIG_SPRD_MINI_SYSDUMP
+/*
+ * Arm SC2720 PMIC HWRST_STATUS_SYSDUMP (0x200) via Pike2 ADI MMIO (0x403c0000)
+ * as early as early_initcall so U-Boot triggers "7s reset for systemdump" and
+ * saves minidump/log_buf to sysdumpdb even if boot hangs before device_initcall.
+ */
+static void __init sprd_sysdump_arm_early_pmic(void)
+{
+	void __iomem *base;
+	u32 val = 0, sts;
+	int timeout;
+
+	if (!of_machine_is_compatible("sprd,sc7731e"))
+		return;
+
+	base = ioremap(0x403c0000, 0x10000);
+	if (!base)
+		return;
+
+	/* Read SC2720 RST_STATUS (slave 0x403c8000 + 0xe24) */
+	writel_relaxed(0x403c8e24, base + 0x28);
+	for (timeout = 2000; timeout > 0; timeout--) {
+		val = readl_relaxed(base + 0x2c);
+		if (!(val & BIT(31)))
+			break;
+		cpu_relax();
+	}
+	if (timeout == 0)
+		goto out;
+
+	val &= 0xffff;
+	val |= HWRST_STATUS_SYSDUMP;
+
+	/* Drain ADI write FIFO and write back */
+	for (timeout = 1000; timeout > 0; timeout--) {
+		sts = readl_relaxed(base + 0x30);
+		if (sts & BIT(10))
+			break;
+		cpu_relax();
+	}
+	writel_relaxed(val, base + 0x8e24);
+	for (timeout = 1000; timeout > 0; timeout--) {
+		sts = readl_relaxed(base + 0x30);
+		if (sts & BIT(10))
+			break;
+		cpu_relax();
+	}
+	pr_info("sprd_sysdump: armed early SC2720 RST_STATUS=0x%x\n", val);
+out:
+	iounmap(base);
+}
+#endif
+
 static int __init sprd_sysdump_early_register(void)
 {
 	crash_notes = &crash_notes_temp;
@@ -1579,6 +1632,7 @@ static int __init sprd_sysdump_early_register(void)
 				       &sysdump_panic_event_nb);
 #ifdef CONFIG_SPRD_MINI_SYSDUMP
 	sprd_minidump_early_init();
+	sprd_sysdump_arm_early_pmic();
 #endif
 	return 0;
 }
