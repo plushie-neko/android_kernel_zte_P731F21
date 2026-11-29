@@ -13,4 +13,9 @@ config SPRD_SC9860_CLK
 	tristate "Support for the Spreadtrum SC9860 clocks"
 	depends on (ARM64 && ARCH_SPRD) || COMPILE_TEST
 	default ARM64 && ARCH_SPRD
+
+config SPRD_SC7731E_CLK
+	tristate "Support for the Spreadtrum SC7731E (pike2) clocks"
+	depends on (ARM && ARCH_SPRD) || COMPILE_TEST
+	default ARM && ARCH_SPRD
 endif

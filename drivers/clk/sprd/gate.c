@@ -6,6 +6,7 @@
 // Author: Chunyan Zhang <chunyan.zhang@spreadtrum.com>
 
 #include <linux/clk-provider.h>
+#include <linux/delay.h>
 #include <linux/regmap.h>
 
 #include "gate.h"
@@ -79,6 +80,17 @@ static int sprd_sc_gate_enable(struct clk_hw *hw)
 
 	return 0;
 }
+
+static int sprd_pll_sc_gate_enable(struct clk_hw *hw)
+{
+	struct sprd_gate *sg = hw_to_sprd_gate(hw);
+
+	clk_sc_gate_toggle(sg, true);
+	udelay(sg->udelay);
+
+	return 0;
+}
+
 static int sprd_gate_is_enabled(struct clk_hw *hw)
 {
 	struct sprd_gate *sg = hw_to_sprd_gate(hw);
@@ -109,3 +121,8 @@ const struct clk_ops sprd_sc_gate_ops = {
 };
 EXPORT_SYMBOL_GPL(sprd_sc_gate_ops);
 
+const struct clk_ops sprd_pll_sc_gate_ops = {
+	.unprepare	= sprd_sc_gate_disable,
+	.prepare	= sprd_pll_sc_gate_enable,
+};
+EXPORT_SYMBOL_GPL(sprd_pll_sc_gate_ops);

@@ -13,7 +13,6 @@
 #include "pll.h"
 
 #define CLK_PLL_1M	1000000
-#define CLK_PLL_10M	(CLK_PLL_1M * 10)
 
 #define pindex(pll, member)		\
 	(pll->factors[member].shift / (8 * sizeof(pll->regs_num)))
@@ -83,15 +82,15 @@ static unsigned long pll_get_refin(const struct sprd_pll *pll)
 	return refin[refin_id];
 }
 
-static u32 pll_get_ibias(u64 rate, const u64 *table)
+static u32 pll_get_ibias(u64 rate, const struct freq_table *table)
 {
-	u32 i, num = table[0];
+	u32 i;
 
-	for (i = 1; i < num + 1; i++)
-		if (rate <= table[i])
+	for (i = 0; table[i].ibias < INVALID_MAX_IBIAS; i++)
+		if (rate <= table[i].max_freq)
 			break;
 
-	return (i == num + 1) ? num : i;
+	return table[i].ibias;
 }
 
 static unsigned long _sprd_pll_recalc_rate(const struct sprd_pll *pll,
@@ -105,7 +104,7 @@ static unsigned long _sprd_pll_recalc_rate(const struct sprd_pll *pll,
 
 	cfg = kcalloc(regs_num, sizeof(*cfg), GFP_KERNEL);
 	if (!cfg)
-		return parent_rate;
+		return -ENOMEM;
 
 	for (i = 0; i < regs_num; i++)
 		cfg[i] = sprd_pll_read(pll, i);
@@ -121,7 +120,7 @@ static unsigned long _sprd_pll_recalc_rate(const struct sprd_pll *pll,
 		refin = refin / 2;
 
 	if (!pinternal(pll, cfg, PLL_DIV_S)) {
-		rate = refin * pinternal_val(pll, cfg, PLL_N) * CLK_PLL_10M;
+		rate = refin * pinternal_val(pll, cfg, PLL_N) * CLK_PLL_1M;
 	} else {
 		nint = pinternal_val(pll, cfg, PLL_NINT);
 		if (pinternal(pll, cfg, PLL_SDM_EN))
@@ -169,7 +168,7 @@ static int _sprd_pll_set_rate(const struct sprd_pll *pll,
 	mask = pmask(pll, PLL_POSTDIV);
 	index = pindex(pll, PLL_POSTDIV);
 	width = pwidth(pll, PLL_POSTDIV);
-	cfg[index].msk = mask;
+	cfg[index].msk |= mask;
 	if (width && ((pll->fflag == 1 && fvco <= pll->fvco) ||
 		      (pll->fflag == 0 && fvco > pll->fvco)))
 		cfg[index].val |= mask;
@@ -177,40 +176,59 @@ static int _sprd_pll_set_rate(const struct sprd_pll *pll,
 	if (width && fvco <= pll->fvco)
 		fvco = fvco * 2;
 
-	mask = pmask(pll, PLL_DIV_S);
-	index = pindex(pll, PLL_DIV_S);
-	cfg[index].val |= mask;
-	cfg[index].msk |= mask;
-
-	mask = pmask(pll, PLL_SDM_EN);
-	index = pindex(pll, PLL_SDM_EN);
-	cfg[index].val |= mask;
-	cfg[index].msk |= mask;
-
-	nint = do_div(fvco, refin * CLK_PLL_1M);
-	mask = pmask(pll, PLL_NINT);
-	index = pindex(pll, PLL_NINT);
-	shift = pshift(pll, PLL_NINT);
-	cfg[index].val |= (nint << shift) & mask;
-	cfg[index].msk |= mask;
-
-	mask = pmask(pll, PLL_KINT);
-	index = pindex(pll, PLL_KINT);
-	width = pwidth(pll, PLL_KINT);
-	shift = pshift(pll, PLL_KINT);
-	tmp = fvco - refin * nint * CLK_PLL_1M;
-	tmp = do_div(tmp, 10000) * ((mask >> shift) + 1);
-	kint = DIV_ROUND_CLOSEST_ULL(tmp, refin * 100);
-	cfg[index].val |= (kint << shift) & mask;
-	cfg[index].msk |= mask;
-
-	ibias_val = pll_get_ibias(fvco, pll->itable);
+	ibias_val = pll_get_ibias(fvco, pll->ftable);
 
 	mask = pmask(pll, PLL_IBIAS);
 	index = pindex(pll, PLL_IBIAS);
 	shift = pshift(pll, PLL_IBIAS);
 	cfg[index].val |= ibias_val << shift & mask;
 	cfg[index].msk |= mask;
+
+	tmp = do_div(fvco, refin * CLK_PLL_1M);
+	nint = fvco;
+	if (tmp == 0) {
+		mask = pmask(pll, PLL_N);
+		index = pindex(pll, PLL_N);
+		shift = pshift(pll, PLL_N);
+		cfg[index].val |= (nint << shift) & mask;
+		cfg[index].msk |= mask;
+
+		mask = pmask(pll, PLL_DIV_S);
+		index = pindex(pll, PLL_DIV_S);
+		cfg[index].val &= ~mask;
+		cfg[index].msk |= mask;
+
+		mask = pmask(pll, PLL_SDM_EN);
+		index = pindex(pll, PLL_SDM_EN);
+		cfg[index].val &= ~mask;
+		cfg[index].msk |= mask;
+	} else {
+		mask = pmask(pll, PLL_DIV_S);
+		index = pindex(pll, PLL_DIV_S);
+		cfg[index].val |= mask;
+		cfg[index].msk |= mask;
+
+		mask = pmask(pll, PLL_SDM_EN);
+		index = pindex(pll, PLL_SDM_EN);
+		cfg[index].val |= mask;
+		cfg[index].msk |= mask;
+
+		mask = pmask(pll, PLL_NINT);
+		index = pindex(pll, PLL_NINT);
+		shift = pshift(pll, PLL_NINT);
+		cfg[index].val |= (nint << shift) & mask;
+		cfg[index].msk |= mask;
+
+		mask = pmask(pll, PLL_KINT);
+		index = pindex(pll, PLL_KINT);
+		width = pwidth(pll, PLL_KINT);
+		shift = pshift(pll, PLL_KINT);
+		do_div(tmp, 10000);
+		tmp = tmp * ((mask >> shift) + 1);
+		kint = DIV_ROUND_CLOSEST_ULL(tmp, refin * 100);
+		cfg[index].val |= (kint << shift) & mask;
+		cfg[index].msk |= mask;
+	}
 
 	for (i = 0; i < regs_num; i++) {
 		if (cfg[i].msk) {
