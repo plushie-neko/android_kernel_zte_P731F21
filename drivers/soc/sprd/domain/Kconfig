@@ -1,0 +1,5 @@
+config SPRD_CAM_PW_DOMAIN_R4P0
+	bool "Support sprd camera power domain r4p0"
+	depends on ARCH_SPRD
+	help
+	  Power domain control for Pike2 / SharkL3 MM (DCAM, ISP, CSI, VSP, JPG).
