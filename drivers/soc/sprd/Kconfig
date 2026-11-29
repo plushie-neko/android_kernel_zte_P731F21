@@ -1,3 +1,18 @@
+config SPRD_SYSTIMER
+	bool "Spreadtrum system timer (sysfrt)"
+	depends on ARCH_SPRD
+	default y
+
+config SPRD_PMIC_SYSCON
+	bool "Spreadtrum SC27xx PMIC syscon driver"
+	depends on ARCH_SPRD && MFD_SC27XX_PMIC
+	default y
+
+config SPRD_7SRESET
+	bool "Spreadtrum SC27xx 7s reset driver"
+	depends on ARCH_SPRD && MFD_SC27XX_PMIC
+	default y
+
 config SPRD_HWFEATURE
 	bool "Spreadtrum hardware feature query support"
 	depends on ARCH_SPRD
