@@ -61,6 +61,13 @@ endchoice
 
 comment "Platform Glue Layer"
 
+config USB_MUSB_SPRD
+	tristate "Spreadtrum / Unisoc MUSB platforms (pike2/SC7731E)"
+	depends on ARCH_SPRD || COMPILE_TEST
+	depends on USB_MUSB_HDRC
+	help
+	  Enable MUSB glue layer for Spreadtrum / Unisoc SoCs (e.g. SC7731E).
+
 config USB_MUSB_SUNXI
 	tristate "Allwinner (sunxi)"
 	depends on ARCH_SUNXI
@@ -146,6 +153,13 @@ config USB_UX500_DMA
 	depends on USB_MUSB_UX500
 	help
 	  Enable DMA transfers on UX500 platforms.
+
+config USB_SPRD_DMA
+	bool "Spreadtrum MUSB DMA"
+	depends on USB_MUSB_SPRD
+	default y
+	help
+	  Enable Spreadtrum MUSB DMA engine support.
 
 config USB_INVENTRA_DMA
 	bool 'Inventra'
