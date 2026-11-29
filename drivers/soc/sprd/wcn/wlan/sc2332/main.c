@@ -16,12 +16,14 @@
  */
 
 #include <linux/utsname.h>
+#ifndef MODULE
+#include <linux/mutex.h>
+#endif
 #ifndef CONFIG_MODULES
 #include <linux/capability.h>
 #include <linux/dcache.h>
 #include <linux/file.h>
 #include <linux/fs.h>
-#include <linux/mutex.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include <linux/syscalls.h>
@@ -1327,7 +1329,7 @@ int sprdwl_core_deinit(struct sprdwl_priv *priv)
 	return 0;
 }
 
-#ifndef CONFIG_MODULES
+#ifndef MODULE
 static atomic_t sprdwl_builtin_probed = ATOMIC_INIT(0);
 #endif
 
@@ -1359,7 +1361,7 @@ static int sprdwl_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_core_init;
 
-#ifndef CONFIG_MODULES
+#ifndef MODULE
 	atomic_set(&sprdwl_builtin_probed, 1);
 #endif
 	return 0;
@@ -1384,7 +1386,7 @@ static int sprdwl_remove(struct platform_device *pdev)
 	sprdwl_core_free(priv);
 	sprdwl_intf_deinit(intf);
 	sprdwl_intf_free(intf);
-#ifndef CONFIG_MODULES
+#ifndef MODULE
 	atomic_set(&sprdwl_builtin_probed, 0);
 #endif
 	pr_info("%s:remove ok\n", __func__);
@@ -1412,11 +1414,11 @@ static struct platform_driver sprdwl_driver = {
 	},
 };
 
-#ifdef CONFIG_MODULES
+#ifdef MODULE
 module_platform_driver(sprdwl_driver);
 #else
 /*
- * Built-in (CONFIG_MODULES=n) lifecycle bridge for stock Android libwifi-hal:
+ * Built-in (!MODULE) lifecycle bridge for stock Android libwifi-hal:
  * sprdwl_probe() calls start_marlin(WCN_MARLIN_WIFI), which loads WCN CP2
  * firmware from userspace /dev/block/.../by-name/wcnmodem and must not run
  * during early kernel initcalls. Stock libwifi-hal toggles Wi-Fi power via
@@ -1426,7 +1428,7 @@ module_platform_driver(sprdwl_driver);
 static DEFINE_MUTEX(sprdwl_builtin_lock);
 static bool sprdwl_builtin_loaded;
 
-static int sprdwl_builtin_load(void)
+int sprdwl_builtin_load(void)
 {
 	int ret;
 
@@ -1452,7 +1454,7 @@ static int sprdwl_builtin_load(void)
 	return 0;
 }
 
-static int sprdwl_builtin_unload(void)
+int sprdwl_builtin_unload(void)
 {
 	mutex_lock(&sprdwl_builtin_lock);
 	if (sprdwl_builtin_loaded) {
@@ -1464,6 +1466,12 @@ static int sprdwl_builtin_unload(void)
 	return 0;
 }
 
+bool sprdwl_builtin_is_loaded(void)
+{
+	return READ_ONCE(sprdwl_builtin_loaded);
+}
+
+#ifndef CONFIG_MODULES
 SYSCALL_DEFINE3(finit_module, int, fd, const char __user *, uargs, int, flags)
 {
 	struct fd f;
@@ -1535,7 +1543,8 @@ static int __init sprdwl_builtin_init(void)
 	return 0;
 }
 late_initcall(sprdwl_builtin_init);
-#endif
+#endif /* !CONFIG_MODULES */
+#endif /* !MODULE */
 
 MODULE_DESCRIPTION("Spreadtrum Wireless LAN Driver");
 MODULE_AUTHOR("Spreadtrum WCN Division");
