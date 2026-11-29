@@ -172,8 +172,12 @@ static int sc2720_set_termination_voltage(struct sc2720_charger_info *info,
 				 small_level << SC2720_CHG_CV_V_MASK_SHIT);
 	if (ret)
 		dev_err(info->dev, "failed to set charge end_v\n");
-	else
+	else {
 		info->termination_volt = vol * 1000;
+		dev_info(info->dev,
+			 "set termination_volt=%umV (big=%u small=%u calib=%d)\n",
+			 vol, big_level, small_level, calib_data);
+	}
 
 	return ret;
 }
@@ -212,8 +216,11 @@ static int sc2720_charger_hw_init(struct sc2720_charger_info *info)
 			of_node_put(battery_np);
 		}
 
-		voltage_max_microvolt =
-			bat_info.constant_charge_voltage_max_uv / 1000;
+		if (bat_info.constant_charge_voltage_max_uv > 0)
+			voltage_max_microvolt =
+				bat_info.constant_charge_voltage_max_uv / 1000;
+		else
+			voltage_max_microvolt = SC2720_TERM_VOLTAGE_MIN;
 		power_supply_put_battery_info(info->psy_usb, &bat_info);
 
 		ret = regmap_update_bits(info->regmap,
@@ -537,15 +544,11 @@ static int sc2720_charger_usb_get_property(struct power_supply *psy,
 		break;
 
 	case POWER_SUPPLY_PROP_HEALTH:
-		if (info->charging) {
-			val->intval = 0;
-		} else {
-			ret = sc2720_charger_get_health(info, &health);
-			if (ret)
-				goto out;
+		ret = sc2720_charger_get_health(info, &health);
+		if (ret)
+			goto out;
 
-			val->intval = health;
-		}
+		val->intval = health;
 		break;
 
 	case POWER_SUPPLY_PROP_USB_TYPE:

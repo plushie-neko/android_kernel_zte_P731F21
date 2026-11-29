@@ -5,9 +5,11 @@
 #include <linux/iio/consumer.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/nvmem-consumer.h>
 #include <linux/of.h>
+#include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
@@ -16,6 +18,10 @@
 /* PMIC global control registers definition */
 #define SC27XX_MODULE_EN0		0xc08
 #define SC27XX_CLK_EN0			0xc18
+#define SC2730_MODULE_EN0		0x1808
+#define SC2730_CLK_EN0			0x1810
+#define SC2720_MODULE_EN0		0xc08
+#define SC2720_CLK_EN0			0xc10
 #define SC27XX_FGU_EN			BIT(7)
 #define SC27XX_FGU_RTC_EN		BIT(6)
 
@@ -54,7 +60,11 @@
 
 #define SC27XX_FGU_MODE_AREA_MASK	GENMASK(15, 12)
 #define SC27XX_FGU_CAP_AREA_MASK	GENMASK(11, 0)
+#define SC27XX_FGU_CAP_INTEGER_MASK	GENMASK(7, 0)
 #define SC27XX_FGU_MODE_AREA_SHIFT	12
+#define SC27XX_FGU_TEMP_BUFF_CNT	10
+#define SC27XX_FGU_BAT_ID_PULL_UP	475
+#define SC27XX_FGU_BAT_ID_REF_VOL	1850
 
 #define SC27XX_FGU_FIRST_POWERTON	GENMASK(3, 0)
 #define SC27XX_FGU_DEFAULT_CAP		GENMASK(11, 0)
@@ -90,29 +100,63 @@
  * @cap_table: capacity table with corresponding ocv
  * @resist_table: resistance percent table with corresponding temperature
  */
+struct sc27xx_fgu_variant_data {
+	u32 module_en;
+	u32 clk_en;
+};
+
+struct sc27xx_fgu_vol_temp_table {
+	int vol;
+	int temp;
+};
+
+static const struct sc27xx_fgu_variant_data sc2731_info = {
+	.module_en = SC27XX_MODULE_EN0,
+	.clk_en = SC27XX_CLK_EN0,
+};
+
+static const struct sc27xx_fgu_variant_data sc2730_info = {
+	.module_en = SC2730_MODULE_EN0,
+	.clk_en = SC2730_CLK_EN0,
+};
+
+static const struct sc27xx_fgu_variant_data sc2720_info = {
+	.module_en = SC2720_MODULE_EN0,
+	.clk_en = SC2720_CLK_EN0,
+};
+
 struct sc27xx_fgu_data {
 	struct regmap *regmap;
 	struct device *dev;
+	const struct sc27xx_fgu_variant_data *pdata;
 	struct power_supply *battery;
 	u32 base;
 	struct mutex lock;
 	struct gpio_desc *gpiod;
 	struct iio_channel *channel;
 	struct iio_channel *charge_chan;
+	struct iio_channel *batt_id_chan;
+	int batt_id_index;
 	bool bat_present;
 	int internal_resist;
 	int total_cap;
 	int init_cap;
+	int last_saved_cap;
 	int alarm_cap;
 	int init_clbcnt;
 	int max_volt;
 	int min_volt;
 	int table_len;
+	int temp_table_len;
 	int resist_table_len;
 	int cur_1000ma_adc;
 	int vol_1000mv_adc;
 	int calib_resist;
+	int calib_resist_spec;
+	int temp_buff[SC27XX_FGU_TEMP_BUFF_CNT];
+	int temp_idx;
 	struct power_supply_battery_ocv_table *cap_table;
+	struct sc27xx_fgu_vol_temp_table *temp_table;
 	struct power_supply_resistance_temp_table *resist_table;
 };
 
@@ -268,7 +312,7 @@ static int sc27xx_fgu_read_last_cap(struct sc27xx_fgu_data *data, int *cap)
 	if (ret)
 		return ret;
 
-	*cap = value & SC27XX_FGU_CAP_AREA_MASK;
+	*cap = value & SC27XX_FGU_CAP_INTEGER_MASK;
 	return 0;
 }
 
@@ -293,7 +337,10 @@ static int sc27xx_fgu_get_boot_capacity(struct sc27xx_fgu_data *data, int *cap)
 		if (ret)
 			return ret;
 
-		return sc27xx_fgu_save_boot_mode(data, SC27XX_FGU_NORMAIL_POWERTON);
+		if (*cap <= 100) {
+			data->last_saved_cap = *cap;
+			return sc27xx_fgu_save_boot_mode(data, SC27XX_FGU_NORMAIL_POWERTON);
+		}
 	}
 
 	/*
@@ -327,6 +374,7 @@ static int sc27xx_fgu_get_boot_capacity(struct sc27xx_fgu_data *data, int *cap)
 	*cap = power_supply_ocv2cap_simple(data->cap_table, data->table_len,
 					   ocv);
 
+	data->last_saved_cap = *cap;
 	ret = sc27xx_fgu_save_last_cap(data, *cap);
 	if (ret)
 		return ret;
@@ -376,33 +424,50 @@ static int sc27xx_fgu_get_clbcnt(struct sc27xx_fgu_data *data, int *clb_cnt)
 	return 0;
 }
 
+static s64 sc27xx_fgu_div_round_closest_s64(s64 dividend, s64 divisor)
+{
+	if (dividend >= 0)
+		return div64_s64(dividend + divisor / 2, divisor);
+	return div64_s64(dividend - divisor / 2, divisor);
+}
+
 static int sc27xx_fgu_get_capacity(struct sc27xx_fgu_data *data, int *cap)
 {
-	int ret, cur_clbcnt, delta_clbcnt, delta_cap, temp;
+	int ret, cur_clbcnt, delta_cap;
+	s64 delta_clbcnt, delta_mah, denom;
 
 	/* Get current coulomb counters firstly */
 	ret = sc27xx_fgu_get_clbcnt(data, &cur_clbcnt);
 	if (ret)
 		return ret;
 
-	delta_clbcnt = cur_clbcnt - data->init_clbcnt;
+	delta_clbcnt = (s64)cur_clbcnt - (s64)data->init_clbcnt;
 
 	/*
-	 * Convert coulomb counter to delta capacity (mAh), and set multiplier
-	 * as 10 to improve the precision.
+	 * Inverse of cap_to_clbcnt:
+	 * clbcnt = mah * 36 * cur_1000ma_adc * SAMPLE_HZ / 10
 	 */
-	temp = DIV_ROUND_CLOSEST(delta_clbcnt * 10, 36 * SC27XX_FGU_SAMPLE_HZ);
-	temp = sc27xx_fgu_adc_to_current(data, temp / 1000);
-
-	/*
-	 * Convert to capacity percent of the battery total capacity,
-	 * and multiplier is 100 too.
-	 */
-	delta_cap = DIV_ROUND_CLOSEST(temp * 100, data->total_cap);
+	denom = (s64)36 * SC27XX_FGU_SAMPLE_HZ * data->cur_1000ma_adc;
+	delta_mah = sc27xx_fgu_div_round_closest_s64(delta_clbcnt * 10, denom);
+	delta_cap = (int)sc27xx_fgu_div_round_closest_s64(delta_mah * 100,
+							  data->total_cap);
 	*cap = delta_cap + data->init_cap;
 
-	/* Calibrate the battery capacity in a normal range. */
-	sc27xx_fgu_capacity_calibration(data, *cap, false);
+	if (*cap < 0) {
+		*cap = 0;
+		sc27xx_fgu_adjust_cap(data, 0);
+	} else if (*cap > 100) {
+		*cap = 100;
+		data->init_cap = 100 - delta_cap;
+	} else {
+		/* Calibrate the battery capacity in a normal range. */
+		sc27xx_fgu_capacity_calibration(data, *cap, false);
+	}
+
+	if (*cap != data->last_saved_cap) {
+		if (!sc27xx_fgu_save_last_cap(data, *cap))
+			data->last_saved_cap = *cap;
+	}
 
 	return 0;
 }
@@ -460,7 +525,7 @@ static int sc27xx_fgu_get_vbat_ocv(struct sc27xx_fgu_data *data, int *val)
 			return ret;
 
 		resistance = power_supply_temp2resist_simple(data->resist_table,
-						data->resist_table_len, temp);
+						data->resist_table_len, temp / 10);
 		resistance = data->internal_resist * resistance / 100;
 	}
 
@@ -482,9 +547,72 @@ static int sc27xx_fgu_get_charge_vol(struct sc27xx_fgu_data *data, int *val)
 	return 0;
 }
 
+static int sc27xx_fgu_vol_to_temp(struct sc27xx_fgu_vol_temp_table *table,
+				  int table_len, int vol)
+{
+	int i, temp;
+
+	for (i = 0; i < table_len; i++)
+		if (vol > table[i].vol)
+			break;
+
+	if (i > 0 && i < table_len) {
+		int num = (table[i - 1].temp - table[i].temp) *
+			  (vol - table[i].vol);
+		temp = table[i].temp + num / (table[i - 1].vol - table[i].vol);
+	} else if (i == 0) {
+		temp = table[0].temp;
+	} else {
+		temp = table[table_len - 1].temp;
+	}
+
+	return temp - 1000;
+}
+
+static int sc27xx_fgu_get_average_temp(struct sc27xx_fgu_data *data, int temp)
+{
+	int i, min, max, sum = 0;
+
+	if (data->temp_buff[0] == -500) {
+		for (i = 0; i < SC27XX_FGU_TEMP_BUFF_CNT; i++)
+			data->temp_buff[i] = temp;
+	}
+
+	if (data->temp_idx >= SC27XX_FGU_TEMP_BUFF_CNT)
+		data->temp_idx = 0;
+
+	data->temp_buff[data->temp_idx++] = temp;
+	min = max = data->temp_buff[0];
+
+	for (i = 0; i < SC27XX_FGU_TEMP_BUFF_CNT; i++) {
+		if (data->temp_buff[i] > max)
+			max = data->temp_buff[i];
+		if (data->temp_buff[i] < min)
+			min = data->temp_buff[i];
+		sum += data->temp_buff[i];
+	}
+
+	return (sum - max - min) / (SC27XX_FGU_TEMP_BUFF_CNT - 2);
+}
+
 static int sc27xx_fgu_get_temp(struct sc27xx_fgu_data *data, int *temp)
 {
-	return iio_read_channel_processed(data->channel, temp);
+	int vol, ret;
+
+	ret = iio_read_channel_processed(data->channel, &vol);
+	if (ret < 0)
+		return ret;
+
+	if (data->temp_table_len > 0) {
+		*temp = sc27xx_fgu_vol_to_temp(data->temp_table,
+					       data->temp_table_len,
+					       vol * 1000);
+		*temp = sc27xx_fgu_get_average_temp(data, *temp);
+	} else {
+		*temp = vol;
+	}
+
+	return 0;
 }
 
 static int sc27xx_fgu_get_health(struct sc27xx_fgu_data *data, int *health)
@@ -700,7 +828,7 @@ static enum power_supply_property sc27xx_fgu_props[] = {
 
 static const struct power_supply_desc sc27xx_fgu_desc = {
 	.name			= "sc27xx-fgu",
-	.type			= POWER_SUPPLY_TYPE_BATTERY,
+	.type			= POWER_SUPPLY_TYPE_UNKNOWN,
 	.properties		= sc27xx_fgu_props,
 	.num_properties		= ARRAY_SIZE(sc27xx_fgu_props),
 	.get_property		= sc27xx_fgu_get_property,
@@ -713,10 +841,16 @@ static void sc27xx_fgu_adjust_cap(struct sc27xx_fgu_data *data, int cap)
 {
 	int ret;
 
+	cap = clamp_t(int, cap, 0, 100);
 	data->init_cap = cap;
 	ret = sc27xx_fgu_get_clbcnt(data, &data->init_clbcnt);
 	if (ret)
 		dev_err(data->dev, "failed to get init coulomb counter\n");
+
+	if (cap != data->last_saved_cap) {
+		if (!sc27xx_fgu_save_last_cap(data, cap))
+			data->last_saved_cap = cap;
+	}
 }
 
 static void sc27xx_fgu_capacity_calibration(struct sc27xx_fgu_data *data,
@@ -873,8 +1007,8 @@ static void sc27xx_fgu_disable(void *_data)
 {
 	struct sc27xx_fgu_data *data = _data;
 
-	regmap_update_bits(data->regmap, SC27XX_CLK_EN0, SC27XX_FGU_RTC_EN, 0);
-	regmap_update_bits(data->regmap, SC27XX_MODULE_EN0, SC27XX_FGU_EN, 0);
+	regmap_update_bits(data->regmap, data->pdata->clk_en, SC27XX_FGU_RTC_EN, 0);
+	regmap_update_bits(data->regmap, data->pdata->module_en, SC27XX_FGU_EN, 0);
 }
 
 static int sc27xx_fgu_cap_to_clbcnt(struct sc27xx_fgu_data *data, int capacity)
@@ -920,19 +1054,97 @@ static int sc27xx_fgu_calibration(struct sc27xx_fgu_data *data)
 	data->vol_1000mv_adc = DIV_ROUND_CLOSEST(cal_4200mv * 10, 42);
 	data->cur_1000ma_adc =
 		DIV_ROUND_CLOSEST(data->vol_1000mv_adc * 4 * data->calib_resist,
-				  SC27XX_FGU_IDEAL_RESISTANCE);
+				  data->calib_resist_spec);
 
 	kfree(buf);
 	return 0;
+}
+
+static int sc27xx_fgu_detect_batt_id_index(struct sc27xx_fgu_data *data)
+{
+	struct device_node *battery_np;
+	int vol, batt_id_kohm, len, i, ret;
+	u32 id_val;
+
+	if (IS_ERR_OR_NULL(data->batt_id_chan))
+		return 0;
+
+	ret = iio_read_channel_processed(data->batt_id_chan, &vol);
+	if (ret < 0 || vol <= 0 || vol >= SC27XX_FGU_BAT_ID_REF_VOL)
+		return 0;
+
+	batt_id_kohm = DIV_ROUND_CLOSEST(vol * SC27XX_FGU_BAT_ID_PULL_UP,
+					 SC27XX_FGU_BAT_ID_REF_VOL - vol);
+
+	battery_np = of_parse_phandle(data->battery->of_node, "monitored-battery", 0);
+	if (!battery_np)
+		return 0;
+
+	len = of_property_count_u32_elems(battery_np, "batt-id-list");
+	for (i = 0; i < len; i++) {
+		if (of_property_read_u32_index(battery_np, "batt-id-list", i, &id_val))
+			continue;
+		if (batt_id_kohm >= (int)(id_val * 80 / 100) &&
+		    batt_id_kohm <= (int)(id_val * 120 / 100 + 5)) {
+			dev_info(data->dev, "batt_id=%dkOhm -> battery index %d\n",
+				 batt_id_kohm, i);
+			of_node_put(battery_np);
+			return i;
+		}
+	}
+
+	of_node_put(battery_np);
+	return 0;
+}
+
+static void sc27xx_fgu_parse_temp_table(struct sc27xx_fgu_data *data)
+{
+	struct device_node *battery_np;
+	const __be32 *list;
+	int len, i;
+
+	battery_np = of_parse_phandle(data->battery->of_node, "monitored-battery",
+				      data->batt_id_index);
+	if (!battery_np)
+		battery_np = of_parse_phandle(data->battery->of_node,
+					      "monitored-battery", 0);
+	if (!battery_np)
+		return;
+
+	list = of_get_property(battery_np, "voltage-temp-table", &len);
+	if (!list || len < (int)(2 * sizeof(__be32))) {
+		of_node_put(battery_np);
+		return;
+	}
+
+	data->temp_table_len = len / (2 * sizeof(__be32));
+	data->temp_table = devm_kcalloc(data->dev, data->temp_table_len,
+					sizeof(*data->temp_table), GFP_KERNEL);
+	if (!data->temp_table) {
+		data->temp_table_len = 0;
+		of_node_put(battery_np);
+		return;
+	}
+
+	for (i = 0; i < data->temp_table_len; i++) {
+		data->temp_table[i].vol = be32_to_cpu(*list++);
+		data->temp_table[i].temp = be32_to_cpu(*list++);
+	}
+	data->temp_buff[0] = -500;
+	of_node_put(battery_np);
 }
 
 static int sc27xx_fgu_hw_init(struct sc27xx_fgu_data *data)
 {
 	struct power_supply_battery_info info = { };
 	struct power_supply_battery_ocv_table *table;
-	int ret, delta_clbcnt, alarm_adc;
+	int ret, delta_clbcnt, alarm_adc, init_temp = 0;
 
-	ret = power_supply_get_battery_info(data->battery, &info);
+	data->batt_id_index = sc27xx_fgu_detect_batt_id_index(data);
+	sc27xx_fgu_parse_temp_table(data);
+
+	ret = power_supply_get_battery_info_idx(data->battery, &info,
+						data->batt_id_index);
 	if (ret) {
 		dev_err(data->dev, "failed to get battery information\n");
 		return ret;
@@ -984,7 +1196,7 @@ static int sc27xx_fgu_hw_init(struct sc27xx_fgu_data *data)
 		return ret;
 
 	/* Enable the FGU module */
-	ret = regmap_update_bits(data->regmap, SC27XX_MODULE_EN0,
+	ret = regmap_update_bits(data->regmap, data->pdata->module_en,
 				 SC27XX_FGU_EN, SC27XX_FGU_EN);
 	if (ret) {
 		dev_err(data->dev, "failed to enable fgu\n");
@@ -992,7 +1204,7 @@ static int sc27xx_fgu_hw_init(struct sc27xx_fgu_data *data)
 	}
 
 	/* Enable the FGU RTC clock to make it work */
-	ret = regmap_update_bits(data->regmap, SC27XX_CLK_EN0,
+	ret = regmap_update_bits(data->regmap, data->pdata->clk_en,
 				 SC27XX_FGU_RTC_EN, SC27XX_FGU_RTC_EN);
 	if (ret) {
 		dev_err(data->dev, "failed to enable fgu RTC clock\n");
@@ -1065,12 +1277,19 @@ static int sc27xx_fgu_hw_init(struct sc27xx_fgu_data *data)
 		goto disable_clk;
 	}
 
+	sc27xx_fgu_get_temp(data, &init_temp);
+	dev_info(data->dev,
+		 "init ok: batt_idx=%d max_volt=%dmV cap=%d%% temp=%d.%dC vol_adc=%d cur_adc=%d\n",
+		 data->batt_id_index, data->max_volt, data->init_cap,
+		 init_temp / 10, abs(init_temp % 10),
+		 data->vol_1000mv_adc, data->cur_1000ma_adc);
+
 	return 0;
 
 disable_clk:
-	regmap_update_bits(data->regmap, SC27XX_CLK_EN0, SC27XX_FGU_RTC_EN, 0);
+	regmap_update_bits(data->regmap, data->pdata->clk_en, SC27XX_FGU_RTC_EN, 0);
 disable_fgu:
-	regmap_update_bits(data->regmap, SC27XX_MODULE_EN0, SC27XX_FGU_EN, 0);
+	regmap_update_bits(data->regmap, data->pdata->module_en, SC27XX_FGU_EN, 0);
 
 	return ret;
 }
@@ -1086,6 +1305,11 @@ static int sc27xx_fgu_probe(struct platform_device *pdev)
 	data = devm_kzalloc(dev, sizeof(*data), GFP_KERNEL);
 	if (!data)
 		return -ENOMEM;
+
+	data->pdata = of_device_get_match_data(dev);
+	if (!data->pdata)
+		data->pdata = &sc2731_info;
+	data->last_saved_cap = -1;
 
 	data->regmap = dev_get_regmap(dev->parent, NULL);
 	if (!data->regmap) {
@@ -1110,6 +1334,19 @@ static int sc27xx_fgu_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev,
 			"failed to get fgu calibration resistance\n");
 		return ret;
+	}
+
+	if (device_property_read_u32(&pdev->dev,
+				     "sprd,calib-resistance-spec",
+				     &data->calib_resist_spec) ||
+	    !data->calib_resist_spec)
+		data->calib_resist_spec = SC27XX_FGU_IDEAL_RESISTANCE;
+
+	data->batt_id_chan = devm_iio_channel_get(dev, "adc-batt-id");
+	if (IS_ERR(data->batt_id_chan)) {
+		if (PTR_ERR(data->batt_id_chan) == -EPROBE_DEFER)
+			return -EPROBE_DEFER;
+		data->batt_id_chan = NULL;
 	}
 
 	data->channel = devm_iio_channel_get(dev, "bat-temp");
@@ -1273,9 +1510,10 @@ static const struct dev_pm_ops sc27xx_fgu_pm_ops = {
 };
 
 static const struct of_device_id sc27xx_fgu_of_match[] = {
-	{ .compatible = "sprd,sc2731-fgu", },
-	{ .compatible = "sprd,sc2720-fgu", },
-	{ .compatible = "sprd,sc27xx-fgu", },
+	{ .compatible = "sprd,sc2731-fgu", .data = &sc2731_info },
+	{ .compatible = "sprd,sc2730-fgu", .data = &sc2730_info },
+	{ .compatible = "sprd,sc2720-fgu", .data = &sc2720_info },
+	{ .compatible = "sprd,sc27xx-fgu", .data = &sc2731_info },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, sc27xx_fgu_of_match);

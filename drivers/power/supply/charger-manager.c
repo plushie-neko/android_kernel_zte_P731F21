@@ -297,12 +297,22 @@ static bool is_full_charged(struct charger_manager *cm)
 		}
 	}
 
-	/* Full, if it's over the fullbatt voltage */
+	/* Full, if it's over the fullbatt voltage (and current tapered if configured) */
 	if (desc->fullbatt_uV > 0) {
 		ret = get_batt_uV(cm, &uV);
 		if (!ret && uV >= desc->fullbatt_uV) {
-			is_full = true;
-			goto out;
+			if (desc->fullbatt_uA > 0 && is_charging(cm)) {
+				val.intval = 0;
+				ret = power_supply_get_property(fuel_gauge,
+					POWER_SUPPLY_PROP_CURRENT_NOW, &val);
+				if (!ret && val.intval <= (int)desc->fullbatt_uA) {
+					is_full = true;
+					goto out;
+				}
+			} else {
+				is_full = true;
+				goto out;
+			}
 		}
 	}
 
@@ -356,6 +366,30 @@ static bool is_polling_required(struct charger_manager *cm)
  * power source exists) except when CM needs to disable chargers forcibly
  * because of emergency causes; when the battery is overheated or too cold.
  */
+static int try_charger_enable_by_psy(struct charger_manager *cm, bool enable)
+{
+	struct charger_desc *desc = cm->desc;
+	struct power_supply *psy;
+	union power_supply_propval val;
+	int i, ret = -ENODEV;
+
+	if (!desc->psy_charger_stat)
+		return -ENODEV;
+
+	for (i = 0; desc->psy_charger_stat[i]; i++) {
+		psy = power_supply_get_by_name(desc->psy_charger_stat[i]);
+		if (!psy)
+			continue;
+		val.intval = enable ? 1 : 0;
+		ret = power_supply_set_property(psy, POWER_SUPPLY_PROP_STATUS,
+						&val);
+		power_supply_put(psy);
+		if (!ret)
+			return 0;
+	}
+	return ret;
+}
+
 static int try_charger_enable(struct charger_manager *cm, bool enable)
 {
 	int err = 0, i;
@@ -364,6 +398,21 @@ static int try_charger_enable(struct charger_manager *cm, bool enable)
 	/* Ignore if it's redundant command */
 	if (enable == cm->charger_enabled)
 		return 0;
+
+	if (enable) {
+		if (cm->emergency_stop)
+			return -EAGAIN;
+		cm->charging_start_time = ktime_to_ms(ktime_get());
+		cm->charging_end_time = 0;
+	} else {
+		cm->charging_start_time = 0;
+		cm->charging_end_time = ktime_to_ms(ktime_get());
+	}
+
+	if (!try_charger_enable_by_psy(cm, enable)) {
+		cm->charger_enabled = enable;
+		return 0;
+	}
 
 	if (enable) {
 		if (cm->emergency_stop)
@@ -826,6 +875,16 @@ static void cm_monitor_poller(struct work_struct *work)
 static void fullbatt_handler(struct charger_manager *cm)
 {
 	struct charger_desc *desc = cm->desc;
+	struct power_supply *fuel_gauge;
+
+	fuel_gauge = power_supply_get_by_name(cm->desc->psy_fuel_gauge);
+	if (fuel_gauge) {
+		union power_supply_propval val = { .intval = 100 };
+
+		power_supply_set_property(fuel_gauge,
+					  POWER_SUPPLY_PROP_CALIBRATE, &val);
+		power_supply_put(fuel_gauge);
+	}
 
 	if (!desc->fullbatt_vchkdrop_uV || !desc->fullbatt_vchkdrop_ms)
 		goto out;
@@ -894,7 +953,9 @@ static int charger_get_property(struct power_supply *psy,
 		if (is_charging(cm))
 			val->intval = POWER_SUPPLY_STATUS_CHARGING;
 		else if (is_ext_pwr_online(cm))
-			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
+			val->intval = is_full_charged(cm) ?
+				      POWER_SUPPLY_STATUS_FULL :
+				      POWER_SUPPLY_STATUS_NOT_CHARGING;
 		else
 			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
 		break;
@@ -980,11 +1041,26 @@ static int charger_get_property(struct power_supply *psy,
 		else
 			val->intval = 0;
 		break;
+	case POWER_SUPPLY_PROP_TECHNOLOGY:
+		fuel_gauge = power_supply_get_by_name(cm->desc->psy_fuel_gauge);
+		if (!fuel_gauge) {
+			val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
+			ret = 0;
+			break;
+		}
+		ret = power_supply_get_property(fuel_gauge,
+						POWER_SUPPLY_PROP_TECHNOLOGY,
+						val);
+		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
-		if (is_full_charged(cm))
-			val->intval = 1;
-		else
-			val->intval = 0;
+		fuel_gauge = power_supply_get_by_name(cm->desc->psy_fuel_gauge);
+		if (fuel_gauge) {
+			ret = power_supply_get_property(fuel_gauge,
+				POWER_SUPPLY_PROP_ENERGY_FULL_DESIGN, val);
+			if (!ret)
+				break;
+		}
+		val->intval = is_full_charged(cm) ? 1 : 0;
 		ret = 0;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_NOW:
@@ -1070,6 +1146,7 @@ static enum power_supply_property default_charger_props[] = {
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_TECHNOLOGY,
 	POWER_SUPPLY_PROP_CHARGE_FULL,
 	POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT,
 	POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT_MAX,
@@ -1566,6 +1643,7 @@ static struct charger_desc *of_cm_parse_desc(struct device *dev)
 	of_property_read_u32(np, "cm-fullbatt-vchkdrop-volt",
 					&desc->fullbatt_vchkdrop_uV);
 	of_property_read_u32(np, "cm-fullbatt-voltage", &desc->fullbatt_uV);
+	of_property_read_u32(np, "cm-fullbatt-current", &desc->fullbatt_uA);
 	of_property_read_u32(np, "cm-fullbatt-soc", &desc->fullbatt_soc);
 	of_property_read_u32(np, "cm-fullbatt-capacity",
 					&desc->fullbatt_full_capacity);

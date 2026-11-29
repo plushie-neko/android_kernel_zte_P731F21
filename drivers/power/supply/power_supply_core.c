@@ -567,8 +567,9 @@ struct power_supply *devm_power_supply_get_by_phandle(struct device *dev,
 EXPORT_SYMBOL_GPL(devm_power_supply_get_by_phandle);
 #endif /* CONFIG_OF */
 
-int power_supply_get_battery_info(struct power_supply *psy,
-				  struct power_supply_battery_info *info)
+int power_supply_get_battery_info_idx(struct power_supply *psy,
+				      struct power_supply_battery_info *info,
+				      int idx)
 {
 	struct power_supply_resistance_temp_table *resist_table;
 	struct device_node *battery_np;
@@ -599,7 +600,9 @@ int power_supply_get_battery_info(struct power_supply *psy,
 		return -ENXIO;
 	}
 
-	battery_np = of_parse_phandle(psy->of_node, "monitored-battery", 0);
+	battery_np = of_parse_phandle(psy->of_node, "monitored-battery", idx);
+	if (!battery_np && idx > 0)
+		battery_np = of_parse_phandle(psy->of_node, "monitored-battery", 0);
 	if (!battery_np)
 		return -ENODEV;
 
@@ -629,10 +632,14 @@ int power_supply_get_battery_info(struct power_supply *psy,
 			     &info->precharge_current_ua);
 	of_property_read_u32(battery_np, "charge-term-current-microamp",
 			     &info->charge_term_current_ua);
-	of_property_read_u32(battery_np, "constant-charge-current-max-microamp",
-			     &info->constant_charge_current_max_ua);
-	of_property_read_u32(battery_np, "constant-charge-voltage-max-microvolt",
-			     &info->constant_charge_voltage_max_uv);
+	if (of_property_read_u32(battery_np, "constant-charge-current-max-microamp",
+				 &info->constant_charge_current_max_ua))
+		of_property_read_u32(battery_np, "constant_charge_current_max_microamp",
+				     &info->constant_charge_current_max_ua);
+	if (of_property_read_u32(battery_np, "constant-charge-voltage-max-microvolt",
+				 &info->constant_charge_voltage_max_uv))
+		of_property_read_u32(battery_np, "constant_charge_voltage_max_microvolt",
+				     &info->constant_charge_voltage_max_uv);
 	of_property_read_u32(battery_np, "factory-internal-resistance-micro-ohms",
 			     &info->factory_internal_resistance_uohm);
 
@@ -712,6 +719,13 @@ int power_supply_get_battery_info(struct power_supply *psy,
 out_put_node:
 	of_node_put(battery_np);
 	return err;
+}
+EXPORT_SYMBOL_GPL(power_supply_get_battery_info_idx);
+
+int power_supply_get_battery_info(struct power_supply *psy,
+				  struct power_supply_battery_info *info)
+{
+	return power_supply_get_battery_info_idx(psy, info, 0);
 }
 EXPORT_SYMBOL_GPL(power_supply_get_battery_info);
 
