@@ -185,3 +185,9 @@ config USB_ULPI_VIEWPORT
 	  controllers with a viewport register (e.g. Chipidea/ARC controllers).
 
 endmenu
+
+config SPRD_PIKE2_USB2_PHY
+	tristate "Spreadtrum PIKE2 USB2 PHY Driver"
+	select USB_PHY
+	help
+	  Enable this to support the SPRD PIKE2 USB2 PHY that is part of SOC.

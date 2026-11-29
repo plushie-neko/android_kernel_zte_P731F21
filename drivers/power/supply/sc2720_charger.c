@@ -4,6 +4,7 @@
 #include <linux/module.h>
 #include <linux/nvmem-consumer.h>
 #include <linux/platform_device.h>
+#include <linux/of.h>
 #include <linux/power_supply.h>
 #include <linux/power/charger-manager.h>
 #include <linux/usb/phy.h>
@@ -51,13 +52,20 @@
 
 #define SC2720_CHG_CCCV_MASK			GENMASK(5, 0)
 
+struct sc2720_charge_current {
+	u32 sdp_cur;
+	u32 dcp_cur;
+	u32 cdp_cur;
+	u32 unknown_cur;
+};
+
 struct sc2720_charger_info {
 	struct device *dev;
 	struct regmap *regmap;
 	struct usb_phy *usb_phy;
 	struct notifier_block usb_notify;
 	struct power_supply *psy_usb;
-	struct power_supply_charge_current cur;
+	struct sc2720_charge_current cur;
 	struct work_struct work;
 	struct mutex lock;
 	bool charging;
@@ -170,21 +178,36 @@ static int sc2720_set_termination_voltage(struct sc2720_charger_info *info,
 static int sc2720_charger_hw_init(struct sc2720_charger_info *info)
 {
 	struct power_supply_battery_info bat_info = { };
+	struct device_node *battery_np;
 	u32 voltage_max_microvolt;
 	int ret;
 
-	ret = power_supply_get_battery_info(info->psy_usb, &bat_info, 0);
+	info->cur.sdp_cur = 500000;
+	info->cur.dcp_cur = 500000;
+	info->cur.cdp_cur = 1500000;
+	info->cur.unknown_cur = 500000;
+
+	ret = power_supply_get_battery_info(info->psy_usb, &bat_info);
 	if (ret) {
 		dev_warn(info->dev, "no battery information is supplied\n");
-		info->cur.sdp_cur = 500000;
-		info->cur.dcp_cur = 500000;
-		info->cur.cdp_cur = 1500000;
-		info->cur.unknown_cur = 500000;
 	} else {
-		info->cur.sdp_cur = bat_info.cur.sdp_cur;
-		info->cur.dcp_cur = bat_info.cur.dcp_cur;
-		info->cur.cdp_cur = bat_info.cur.cdp_cur;
-		info->cur.unknown_cur = bat_info.cur.unknown_cur;
+		battery_np = of_parse_phandle(info->psy_usb->of_node,
+					      "monitored-battery", 0);
+		if (battery_np) {
+			of_property_read_u32_index(battery_np,
+				"charge-sdp-current-microamp", 0,
+				&info->cur.sdp_cur);
+			of_property_read_u32_index(battery_np,
+				"charge-dcp-current-microamp", 0,
+				&info->cur.dcp_cur);
+			of_property_read_u32_index(battery_np,
+				"charge-cdp-current-microamp", 0,
+				&info->cur.cdp_cur);
+			of_property_read_u32_index(battery_np,
+				"charge-unknown-current-microamp", 0,
+				&info->cur.unknown_cur);
+			of_node_put(battery_np);
+		}
 
 		voltage_max_microvolt =
 			bat_info.constant_charge_voltage_max_uv / 1000;

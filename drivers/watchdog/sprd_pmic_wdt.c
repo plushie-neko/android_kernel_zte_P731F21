@@ -25,7 +25,9 @@
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/rtc.h>
+#ifdef CONFIG_SPRD_SIPC
 #include <linux/sipc.h>
+#endif
 
 #define SPRD_PMIC_WDT_LOAD_LOW		0x0
 #define SPRD_PMIC_WDT_LOAD_HIGH		0x4
@@ -84,6 +86,7 @@ struct sprd_pmic_wdt {
 
 static int sprd_pmic_wdt_enable(struct sprd_pmic_wdt *wdt, bool en)
 {
+#ifdef CONFIG_SPRD_SIPC
 	int nwrite;
 	int timeout = 100;
 	char *p_cmd;
@@ -102,7 +105,7 @@ static int sprd_pmic_wdt_enable(struct sprd_pmic_wdt *wdt, bool en)
 
 	if (nwrite != len)
 		return -ENODEV;
-
+#endif
 	return 0;
 }
 

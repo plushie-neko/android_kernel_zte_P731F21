@@ -53,7 +53,7 @@ struct sprd_glue {
 	struct phy		*phy;
 	struct usb_phy		*xceiv;
 	struct regulator	*vbus;
-	struct wakeup_source	pd_wake_lock;
+	struct wakeup_source	*pd_wake_lock;
 	struct regmap		*pmu;
 	struct regmap		*aon_apb;
 
@@ -62,7 +62,7 @@ struct sprd_glue {
 	int		vbus_irq;
 	int		usbid_irq;
 	spinlock_t		lock;
-	struct wakeup_source		wake_lock;
+	struct wakeup_source		*wake_lock;
 	struct work_struct		work;
 	struct delayed_work		recover_work;
 	struct extcon_dev		*edev;
@@ -475,10 +475,8 @@ static struct musb_hdrc_config sprd_musb_hdrc_config = {
 	.fifo_cfg_size = (unsigned)ARRAY_SIZE(sprd_musb_device_mode_cfg),
 	.multipoint = false,
 	.dyn_fifo = true,
-	.soft_con = true,
 	.num_eps = SPRD_MUSB_MAX_EP_NUM,
 	.ram_bits = SPRD_MUSB_RAM_BITS,
-	.dma = 0,
 };
 
 static struct musb_hdrc_config sprd_musb_hdrc_config_single = {
@@ -487,10 +485,8 @@ static struct musb_hdrc_config sprd_musb_hdrc_config_single = {
 	.fifo_cfg_size = ARRAY_SIZE(sprd_musb_device_mode_cfg_single),
 	.multipoint = false,
 	.dyn_fifo = true,
-	.soft_con = true,
 	.num_eps = SPRD_MUSB_MAX_EP_NUM,
 	.ram_bits = SPRD_MUSB_RAM_BITS,
-	.dma = 0,
 };
 #pragma GCC diagnostic pop
 
@@ -718,7 +714,7 @@ static void sprd_musb_work(struct work_struct *work)
 	 * processing, this work is waiting to schedule. At the same time,
 	 * system is in deep sleep. this event don't handle until resumed.
 	 */
-	__pm_stay_awake(&glue->pd_wake_lock);
+	__pm_stay_awake(glue->pd_wake_lock);
 	/*
 	 * we need to wait system resumed, otherwise, the regulator interface
 	 * failed, it use i2c, i2c is disabled in deep sleep.
@@ -839,7 +835,7 @@ static void sprd_musb_work(struct work_struct *work)
 
 		if (!charging_only && !(glue->power_always_on
 			&& glue->dr_mode == USB_DR_MODE_HOST))
-			__pm_stay_awake(&glue->wake_lock);
+			__pm_stay_awake(glue->wake_lock);
 
 		dev_info(glue->dev, "is running as %s\n",
 			glue->dr_mode == USB_DR_MODE_HOST ? "HOST" : "DEVICE");
@@ -894,7 +890,7 @@ static void sprd_musb_work(struct work_struct *work)
 		}
 		if (!charging_only && !(glue->power_always_on
 			&& glue->dr_mode == USB_DR_MODE_HOST))
-			__pm_relax(&glue->wake_lock);
+			__pm_relax(glue->wake_lock);
 		spin_lock_irqsave(&glue->lock, flags);
 		glue->charging_mode = false;
 		musb->xceiv->otg->default_a = 0;
@@ -906,7 +902,7 @@ static void sprd_musb_work(struct work_struct *work)
 		goto end;
 	}
 end:
-	__pm_relax(&glue->pd_wake_lock);
+	__pm_relax(glue->pd_wake_lock);
 	enable_irq(glue->vbus_irq);
 }
 /**
@@ -929,7 +925,7 @@ static ssize_t musb_usb_store(struct device *dev,
 	} else if (strncmp(buf, "disconnect", 7) == 0) {
 		if (!musb->shutdowning) {
 			usb_phy_shutdown(glue->xceiv);
-			__pm_relax(&glue->wake_lock);
+			__pm_relax(glue->wake_lock);
 		}
 	}
 
@@ -946,7 +942,7 @@ int musb_lpm_usb_disconnect(void)
 
 	if (!musb->shutdowning) {
 		usb_phy_shutdown(glue->xceiv);
-		__pm_relax(&glue->wake_lock);
+		__pm_relax(glue->wake_lock);
 	}
 return 0;
 }
@@ -1119,11 +1115,11 @@ static int musb_sprd_probe(struct platform_device *pdev)
 
 	memset(&pdata, 0, sizeof(pdata));
 	if (IS_ENABLED(CONFIG_USB_MUSB_GADGET))
-		pdata.mode = MUSB_PORT_MODE_GADGET;
+		pdata.mode = MUSB_PERIPHERAL;
 	else if (IS_ENABLED(CONFIG_USB_MUSB_HOST))
-		pdata.mode = MUSB_PORT_MODE_HOST;
+		pdata.mode = MUSB_HOST;
 	else if (IS_ENABLED(CONFIG_USB_MUSB_DUAL_ROLE))
-		pdata.mode = MUSB_PORT_MODE_DUAL_ROLE;
+		pdata.mode = MUSB_OTG;
 	else
 		dev_err(&pdev->dev, "Invalid or missing 'dr_mode' property\n");
 
@@ -1145,8 +1141,8 @@ static int musb_sprd_probe(struct platform_device *pdev)
 		goto err_core_clk;
 	}
 
-	if (pdata.mode == MUSB_PORT_MODE_HOST ||
-		pdata.mode == MUSB_PORT_MODE_DUAL_ROLE) {
+	if (pdata.mode == MUSB_HOST ||
+		pdata.mode == MUSB_OTG) {
 		glue->vbus = devm_regulator_get(dev, "vbus");
 		if (IS_ERR(glue->vbus)) {
 			ret = PTR_ERR(glue->vbus);
@@ -1251,8 +1247,8 @@ static int musb_sprd_probe(struct platform_device *pdev)
 		}
 	}
 
-	wakeup_source_init(&glue->wake_lock, "musb-sprd");
-	wakeup_source_init(&glue->pd_wake_lock, "musb-sprd-pd");
+	glue->wake_lock = wakeup_source_register(dev, "musb-sprd");
+	glue->pd_wake_lock = wakeup_source_register(dev, "musb-sprd-pd");
 
 	device_create_file(dev, &dev_attr_usb_control);
 

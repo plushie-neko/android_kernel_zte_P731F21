@@ -992,13 +992,6 @@ static int sprd_dma_channel_program(struct dma_channel *channel,
 		channel->status == MUSB_DMA_STATUS_BUSY)
 		return -EINVAL;
 
-	/* Let targets check/tweak the arguments */
-	if (musb->ops->adjust_channel_params) {
-		int ret = musb->ops->adjust_channel_params(channel,
-			packet_sz, &mode, &dma_addr, &len);
-		if (ret)
-			return ret;
-	}
 
 	hw_ep = &musb->endpoints[musb_channel->ep_num];
 	if (musb_channel->transmit)

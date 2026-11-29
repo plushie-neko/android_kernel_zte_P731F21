@@ -929,7 +929,6 @@ static void sprd_sdhc_finish_tasklet(unsigned long param)
 
 	host->mrq = NULL;
 	host->cmd = NULL;
-	mmiowb();
 	spin_unlock_irqrestore(&host->lock, flags);
 
 	mmc_request_done(host->mmc, mrq);
@@ -938,9 +937,9 @@ static void sprd_sdhc_finish_tasklet(unsigned long param)
 
 }
 
-static void sprd_sdhc_timeout(unsigned long data)
+static void sprd_sdhc_timeout(struct timer_list *t)
 {
-	struct sprd_sdhc_host *host = (struct sprd_sdhc_host *)data;
+	struct sprd_sdhc_host *host = from_timer(host, t, timer);
 	unsigned long flags;
 	struct device *dev = &host->pdev->dev;
 
@@ -963,7 +962,6 @@ static void sprd_sdhc_timeout(unsigned long data)
 			SPRD_SDHC_BIT_RST_CMD | SPRD_SDHC_BIT_RST_DAT);
 		tasklet_schedule(&host->finish_tasklet);
 	}
-	mmiowb();
 	spin_unlock_irqrestore(&host->lock, flags);
 }
 
@@ -984,7 +982,6 @@ static void sprd_sdhc_request(struct mmc_host *mmc, struct mmc_request *mrq)
 		if (!present) {
 			mrq->cmd->error = -ENOMEDIUM;
 			tasklet_schedule(&host->finish_tasklet);
-			mmiowb();
 			spin_unlock_irqrestore(&host->lock, flags);
 			return;
 		}
@@ -1015,8 +1012,6 @@ static void sprd_sdhc_request(struct mmc_host *mmc, struct mmc_request *mrq)
 	} else {
 		sprd_send_cmd(host, mrq->cmd);
 	}
-
-	mmiowb();
 	spin_unlock_irqrestore(&host->lock, flags);
 }
 
@@ -1107,14 +1102,12 @@ static int sprd_sdhc_set_vqmmc(struct mmc_host *mmc, struct mmc_ios *ios)
 			err = -EINVAL;
 			goto out;
 		}
-		mmiowb();
 		spin_unlock_irqrestore(&host->lock, flags);
 		err = regulator_set_voltage(mmc->supply.vqmmc,
 					    3000000, 3000000);
 		spin_lock_irqsave(&host->lock, flags);
 		break;
 	case MMC_SIGNAL_VOLTAGE_180:
-		mmiowb();
 		spin_unlock_irqrestore(&host->lock, flags);
 		err = regulator_set_voltage(mmc->supply.vqmmc,
 					1800000, 1800000);
@@ -1136,7 +1129,6 @@ static int sprd_sdhc_set_vqmmc(struct mmc_host *mmc, struct mmc_ios *ios)
 		}
 		break;
 	case MMC_SIGNAL_VOLTAGE_120:
-		mmiowb();
 		spin_unlock_irqrestore(&host->lock, flags);
 		err = regulator_set_voltage(mmc->supply.vqmmc,
 					1100000, 1300000);
@@ -1156,7 +1148,6 @@ static int sprd_sdhc_set_vqmmc(struct mmc_host *mmc, struct mmc_ios *ios)
 		dev_warn(dev, "switching to signalling voltage failed\n");
 
 out:
-	mmiowb();
 	spin_unlock_irqrestore(&host->lock, flags);
 
 	sprd_sdhc_runtime_pm_put(host);
@@ -1218,7 +1209,6 @@ static void sprd_sdhc_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 		div = sprd_sdhc_calc_div(host->base_clk, ios->clock);
 		sprd_sdhc_sd_clk_off(host);
 		clkchg_flag = 1;
-		mmiowb();
 		sprd_sdhcr10_clk_set_and_on(host, div);
 		sprd_sdhc_sd_clk_on(host);
 		host->ios.clock = ios->clock;
@@ -1241,7 +1231,6 @@ static void sprd_sdhc_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 	if (ios->power_mode != host->ios.power_mode) {
 		switch (ios->power_mode) {
 		case MMC_POWER_OFF:
-			mmiowb();
 			spin_unlock_irqrestore(&host->lock, flags);
 			sprd_signal_voltage_on_off(host, 0);
 			if (!IS_ERR(mmc->supply.vmmc))
@@ -1253,7 +1242,6 @@ static void sprd_sdhc_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 			break;
 		case MMC_POWER_ON:
 		case MMC_POWER_UP:
-			mmiowb();
 			spin_unlock_irqrestore(&host->lock, flags);
 			if (!IS_ERR(mmc->supply.vmmc))
 				mmc_regulator_set_ocr(host->mmc,
@@ -1270,7 +1258,6 @@ static void sprd_sdhc_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 
 	/* flash power voltage select */
 	if (ios->vdd != host->ios.vdd) {
-		mmiowb();
 		spin_unlock_irqrestore(&host->lock, flags);
 		if (!IS_ERR(mmc->supply.vmmc)) {
 			dev_info(dev, "3.0 %d!\n", ios->vdd);
@@ -1344,8 +1331,6 @@ static void sprd_sdhc_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 		clkchg_flag = 0;
 		sprd_sdhc_enable_dpll(host);
 	}
-
-	mmiowb();
 	spin_unlock_irqrestore(&host->lock, flags);
 	sprd_sdhc_runtime_pm_put(host);
 }
@@ -1361,7 +1346,6 @@ static int sprd_sdhc_get_cd(struct mmc_host *mmc)
 	spin_lock_irqsave(&host->lock, flags);
 
 	if (host->mmc->caps & MMC_CAP_NONREMOVABLE) {
-		mmiowb();
 		spin_unlock_irqrestore(&host->lock, flags);
 		sprd_sdhc_runtime_pm_put(host);
 		return 1;
@@ -1369,7 +1353,6 @@ static int sprd_sdhc_get_cd(struct mmc_host *mmc)
 
 	if (IS_ERR_VALUE((unsigned long)gpio_cd))
 		gpio_cd = 1;
-	mmiowb();
 	spin_unlock_irqrestore(&host->lock, flags);
 	sprd_sdhc_runtime_pm_put(host);
 	return !!gpio_cd;
@@ -1386,8 +1369,6 @@ static int sprd_sdhc_card_busy(struct mmc_host *mmc)
 
 	/* Check whether DAT[3:0] is 0000 */
 	present_state = sprd_sdhc_readl(host, SPRD_SDHC_REG_32_PRES_STATE);
-
-	mmiowb();
 	spin_unlock_irqrestore(&host->lock, flags);
 	sprd_sdhc_runtime_pm_put(host);
 	return !(present_state & SPRD_SDHC_DATA_LVL_MASK);
@@ -1410,8 +1391,6 @@ static void sprd_sdhc_emmc_hw_reset(struct mmc_host *mmc)
 	val |= SPRD_SDHC_BIT_RST_EMMC;
 	sprd_sdhc_writeb(host, val, SPRD_SDHC_REG_8_RST);
 	udelay(300);
-
-	mmiowb();
 	spin_unlock_irqrestore(&host->lock, flags);
 	sprd_sdhc_runtime_pm_put(host);
 }
@@ -1429,8 +1408,6 @@ static int sprd_sdhc_prepare_hs400_tuning(struct mmc_host *mmc,
 	host->flags |= SPRD_HS400_TUNING;
 	dev_info(dev, "hs400 default timing delay value: 0x%08x\n",
 		 host->dll_dly);
-
-	mmiowb();
 	spin_unlock_irqrestore(&host->lock, flags);
 	sprd_sdhc_runtime_pm_put(host);
 
@@ -1478,8 +1455,6 @@ static int sprd_sdhc_execute_tuning(struct mmc_host *mmc, u32 opcode)
 	length = (dll_cnt * 105) / 100;
 	dev_info(dev, "dll config 0x%08x, dll count %d, tuning length: %d\n",
 		 dll_cfg, dll_cnt, length);
-
-	mmiowb();
 	spin_unlock_irqrestore(&host->lock, flags);
 
 	ranges = kmalloc_array(length + 1, sizeof(*ranges), GFP_KERNEL);
@@ -1497,8 +1472,6 @@ static int sprd_sdhc_execute_tuning(struct mmc_host *mmc, u32 opcode)
 				((i << 16) & SPRD_POSRD_DLY_MASK));
 		}
 		sprd_sdhc_writel(host, dll_dly, SPRD_SDHC_REG_32_DLL_DLY);
-
-		mmiowb();
 		spin_unlock_irqrestore(&host->lock, flags);
 		ret = mmc_send_tuning(mmc, opcode, NULL);
 		/*
@@ -1583,7 +1556,6 @@ static int sprd_sdhc_execute_tuning(struct mmc_host *mmc, u32 opcode)
 
 out:
 	host->flags &= ~SPRD_HS400_TUNING;
-	mmiowb();
 	spin_unlock_irqrestore(&host->lock, flags);
 	kfree(ranges);
 	sprd_sdhc_runtime_pm_put(host);
@@ -1611,8 +1583,6 @@ static void sprd_sdhc_hs400_enhanced_strobe(struct mmc_host *mmc,
 		dev_info(dev, "hs400es final timing delay value: 0x%08x\n",
 			 host->dll_dly);
 	}
-
-	mmiowb();
 	spin_unlock_irqrestore(&host->lock, flags);
 	sprd_sdhc_runtime_pm_put(host);
 }
@@ -1780,7 +1750,7 @@ static int sprd_get_ext_resource(struct sprd_sdhc_host *host)
 	tasklet_init(&host->finish_tasklet,
 		sprd_sdhc_finish_tasklet, (unsigned long)host);
 	/* init timer */
-	setup_timer(&host->timer, sprd_sdhc_timeout, (unsigned long)host);
+	timer_setup(&host->timer, sprd_sdhc_timeout, 0);
 
 	return 0;
 }
@@ -1974,7 +1944,6 @@ static int sprd_sdhc_runtime_resume(struct device *dev)
 			sprd_sdhc_calc_div(host->base_clk, host->ios.clock));
 		sprd_sdhc_sd_clk_on(host);
 	}
-	mmiowb();
 	spin_unlock_irqrestore(&host->lock, flags);
 
 	return 0;

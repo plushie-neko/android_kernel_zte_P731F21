@@ -20,6 +20,9 @@
 #include "musb_core.h"
 #include "musb_host.h"
 #include "musb_trace.h"
+#ifdef CONFIG_USB_SPRD_DMA
+#include "sprd_musbhsdma.h"
+#endif
 
 /* MUSB HOST status 22-mar-2006
  *
@@ -293,7 +296,7 @@ __acquires(musb->lock)
  *
  * Context: caller owns controller lock, IRQs are blocked
  */
-static void musb_advance_schedule(struct musb *musb, struct urb *urb,
+void musb_advance_schedule(struct musb *musb, struct urb *urb,
 				  struct musb_hw_ep *hw_ep, int is_in)
 {
 	struct musb_qh		*qh = musb_ep_get_qh(hw_ep, is_in);
@@ -627,7 +630,92 @@ static void musb_tx_dma_set_mode_cppi_tusb(struct dma_controller *dma,
 	*mode = (urb->transfer_flags & URB_ZERO_PACKET) ? 1 : 0;
 }
 
-static bool musb_tx_dma_program(struct dma_controller *dma,
+#ifdef CONFIG_USB_SPRD_DMA
+static int musb_tx_dma_set_mode_musb_tusb(struct dma_controller *dma,
+					  struct musb_hw_ep *hw_ep,
+					  struct musb_qh *qh,
+					  struct urb *urb,
+					  u32 offset,
+					  u32 *length,
+					  u8 *mode)
+{
+	struct dma_channel *channel = hw_ep->tx_channel;
+
+	if (!musb_dma_sprd(hw_ep->musb))
+		return -ENODEV;
+
+	channel->actual_len = 0;
+	*mode = (urb->transfer_flags & URB_ZERO_PACKET) ? 1 : 0;
+	return 0;
+}
+
+void musb_rx_dma_sprd(struct dma_channel *dma_channel,
+		      struct musb *musb, u8 epnum,
+		      struct musb_qh *qh,
+		      struct urb *urb,
+		      u32 offset, size_t len)
+{
+	struct dma_controller *dma_controller = musb->dma_controller;
+	u8 dma_ok;
+	u16 csr;
+	u16 packet_sz = qh->maxpacket;
+	struct musb_hw_ep *hw_ep = musb->endpoints + epnum;
+
+	dma_channel->actual_len = 0L;
+	qh->segsize = len;
+
+	if (musb->is_multipoint) {
+		musb_write_rxfunaddr(musb, epnum, qh->addr_reg);
+		musb_write_rxhubaddr(musb, epnum, qh->h_addr_reg);
+		musb_write_rxhubport(musb, epnum, qh->h_port_reg);
+	} else {
+		musb_writeb(musb->mregs, MUSB_FADDR, qh->addr_reg);
+	}
+
+	musb_writeb(hw_ep->regs, MUSB_RXTYPE, qh->type_reg);
+	musb_writeb(hw_ep->regs, MUSB_RXINTERVAL, qh->intv_reg);
+
+	if (musb->double_buffer_not_ok)
+		musb_writew(hw_ep->regs, MUSB_RXMAXP, hw_ep->max_packet_sz_rx);
+	else
+		musb_writew(hw_ep->regs, MUSB_RXMAXP,
+			    qh->maxpacket | ((qh->hb_mult - 1) << 11));
+
+	if (qh->type == USB_ENDPOINT_XFER_INT) {
+		csr = musb_readw(hw_ep->regs, MUSB_RXCSR);
+		csr |= MUSB_RXCSR_DISNYET;
+		musb_writew(hw_ep->regs, MUSB_RXCSR, csr);
+	}
+
+	csr = musb_readw(hw_ep->regs, MUSB_RXCSR);
+	dma_ok = dma_controller->channel_program(dma_channel,
+			packet_sz, !(urb->transfer_flags & URB_SHORT_NOT_OK),
+			urb->transfer_dma + offset, qh->segsize);
+	if (!dma_ok) {
+		dma_controller->channel_release(dma_channel);
+		hw_ep->rx_channel = dma_channel = NULL;
+	} else if (!(csr & MUSB_RXCSR_RXPKTRDY) && !(csr & MUSB_RXCSR_H_AUTOREQ)) {
+		csr |= MUSB_RXCSR_DMAMODE | MUSB_RXCSR_DMAENAB |
+		       MUSB_RXCSR_AUTOCLEAR | MUSB_RXCSR_H_AUTOREQ |
+		       MUSB_RXCSR_H_REQPKT;
+		musb_writew(hw_ep->regs, MUSB_RXCSR, csr);
+	}
+}
+#else
+static int musb_tx_dma_set_mode_musb_tusb(struct dma_controller *dma,
+					  struct musb_hw_ep *hw_ep,
+					  struct musb_qh *qh,
+					  struct urb *urb,
+					  u32 offset, u32 *length, u8 *mode)
+{
+	return 0;
+}
+void musb_rx_dma_sprd(struct dma_channel *dma_channel,
+		      struct musb *musb, u8 epnum, struct musb_qh *qh,
+		      struct urb *urb, u32 offset, size_t len) {}
+#endif
+
+bool musb_tx_dma_program(struct dma_controller *dma,
 		struct musb_hw_ep *hw_ep, struct musb_qh *qh,
 		struct urb *urb, u32 offset, u32 length)
 {
@@ -638,6 +726,9 @@ static bool musb_tx_dma_program(struct dma_controller *dma,
 	if (musb_dma_inventra(hw_ep->musb) || musb_dma_ux500(hw_ep->musb))
 		musb_tx_dma_set_mode_mentor(dma, hw_ep, qh, urb, offset,
 					    &length, &mode);
+	else if (musb_dma_sprd(hw_ep->musb))
+		musb_tx_dma_set_mode_musb_tusb(dma, hw_ep, qh, urb, offset,
+					       &length, &mode);
 	else if (is_cppi_enabled(hw_ep->musb) || tusb_dma_omap(hw_ep->musb))
 		musb_tx_dma_set_mode_cppi_tusb(dma, hw_ep, qh, urb, offset,
 					       &length, &mode);
@@ -2757,3 +2848,29 @@ void musb_host_poke_root_hub(struct musb *musb)
 	else
 		usb_hcd_resume_root_hub(musb->hcd);
 }
+
+void musb_host_start(struct musb *musb)
+{
+	struct usb_otg *otg = musb->xceiv->otg;
+	unsigned long flags;
+
+	musb->softconnect = 0;
+
+	pm_runtime_get_sync(musb->controller);
+
+	spin_lock_irqsave(&musb->lock, flags);
+	musb->is_active = 1;
+
+	otg_set_peripheral(otg, &musb->g);
+	musb->xceiv->otg->state = OTG_STATE_B_IDLE;
+	spin_unlock_irqrestore(&musb->lock, flags);
+
+	musb_start(musb);
+
+	if (musb->xceiv->last_event == USB_EVENT_ID)
+		musb_platform_set_vbus(musb, 1);
+
+	pm_runtime_mark_last_busy(musb->controller);
+	pm_runtime_put_autosuspend(musb->controller);
+}
+EXPORT_SYMBOL_GPL(musb_host_start);

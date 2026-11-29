@@ -79,6 +79,9 @@
 
 #include "musb_core.h"
 #include "musb_trace.h"
+#ifdef CONFIG_USB_SPRD_DMA
+#include "sprd_musbhsdma.h"
+#endif
 
 #define TA_WAIT_BCON(m) max_t(int, (m)->a_wait_bcon, OTG_TIME_A_WAIT_BCON)
 
@@ -97,6 +100,30 @@ MODULE_DESCRIPTION(DRIVER_INFO);
 MODULE_AUTHOR(DRIVER_AUTHOR);
 MODULE_LICENSE("GPL");
 MODULE_ALIAS("platform:" MUSB_DRIVER_NAME);
+
+#ifdef CONFIG_USB_SPRD_DMA
+static void musb_dma_forceon(void __iomem *mregs)
+{
+	__raw_writel(0x0, mregs + MUSB_DMA_PAUSE);
+}
+
+static void musb_dma_forceoff(void __iomem *mregs)
+{
+	int cnt = 262144;
+	u32 pause;
+
+	__raw_writel(0x1, mregs + MUSB_DMA_PAUSE);
+	do {
+		pause = __raw_readl(mregs + MUSB_DMA_PAUSE);
+		if (pause & 0x10000)
+			break;
+		cpu_relax();
+	} while (cnt-- > 0);
+}
+#else
+static inline void musb_dma_forceon(void __iomem *mregs) {}
+static inline void musb_dma_forceoff(void __iomem *mregs) {}
+#endif
 
 
 /*-------------------------------------------------------------------------*/
@@ -317,6 +344,8 @@ static void musb_default_write_fifo(struct musb_hw_ep *hw_ep, u16 len,
 
 	if (unlikely(len == 0))
 		return;
+	if (musb->fixup_ep0fifo)
+		musb_dma_forceoff(musb->mregs);
 
 	prefetch((u8 *)src);
 
@@ -349,6 +378,8 @@ static void musb_default_write_fifo(struct musb_hw_ep *hw_ep, u16 len,
 		/* byte aligned */
 		iowrite8_rep(fifo, src, len);
 	}
+	if (musb->fixup_ep0fifo)
+		musb_dma_forceon(musb->mregs);
 }
 
 /*
@@ -361,6 +392,8 @@ static void musb_default_read_fifo(struct musb_hw_ep *hw_ep, u16 len, u8 *dst)
 
 	if (unlikely(len == 0))
 		return;
+	if (musb->fixup_ep0fifo)
+		musb_dma_forceoff(musb->mregs);
 
 	dev_dbg(musb->controller, "%cX ep%d fifo %p count %d buf %p\n",
 			'R', hw_ep->epnum, fifo, len, dst);
@@ -391,6 +424,8 @@ static void musb_default_read_fifo(struct musb_hw_ep *hw_ep, u16 len, u8 *dst)
 		/* byte aligned */
 		ioread8_rep(fifo, dst, len);
 	}
+	if (musb->fixup_ep0fifo)
+		musb_dma_forceon(musb->mregs);
 }
 
 /*
@@ -520,6 +555,32 @@ static void musb_otg_timer_func(struct timer_list *t)
 /*
  * Stops the HNP transition. Caller must take care of locking.
  */
+void musb_force_single_fifo(struct musb *musb, u8 epnum, u8 is_tx)
+{
+	void __iomem *musb_base = musb->mregs;
+	struct musb_hw_ep *hw_ep = musb->endpoints + epnum;
+	u8 index_bk = 0;
+
+	if (musb->dyn_fifo == 0)
+		return;
+
+	index_bk = musb_readb(musb_base, MUSB_INDEX);
+	musb_writeb(musb_base, MUSB_INDEX, epnum);
+	if (is_tx) {
+		musb_writeb(musb_base, MUSB_TXFIFOSZ,
+			musb->context.index_regs[epnum].s_txfifosz
+				& (~MUSB_FIFOSZ_DPB));
+		hw_ep->tx_double_buffered = 0;
+	} else {
+		musb_writeb(musb_base, MUSB_RXFIFOSZ,
+			musb->context.index_regs[epnum].s_rxfifosz
+				& (~MUSB_FIFOSZ_DPB));
+		hw_ep->rx_double_buffered = 0;
+	}
+
+	musb_writeb(musb_base, MUSB_INDEX, index_bk);
+}
+
 void musb_hnp_stop(struct musb *musb)
 {
 	struct usb_hcd	*hcd = musb->hcd;
@@ -1317,23 +1378,31 @@ fifo_setup(struct musb *musb, struct musb_hw_ep  *hw_ep,
 	case FIFO_TX:
 		musb_writeb(mbase, MUSB_TXFIFOSZ, c_size);
 		musb_writew(mbase, MUSB_TXFIFOADD, c_off);
+		musb->context.index_regs[hw_ep->epnum].s_txfifosz = c_size;
+		musb->context.index_regs[hw_ep->epnum].s_txfifoadd = c_off;
 		hw_ep->tx_double_buffered = !!(c_size & MUSB_FIFOSZ_DPB);
 		hw_ep->max_packet_sz_tx = maxpacket;
 		break;
 	case FIFO_RX:
 		musb_writeb(mbase, MUSB_RXFIFOSZ, c_size);
 		musb_writew(mbase, MUSB_RXFIFOADD, c_off);
+		musb->context.index_regs[hw_ep->epnum].s_rxfifosz = c_size;
+		musb->context.index_regs[hw_ep->epnum].s_rxfifoadd = c_off;
 		hw_ep->rx_double_buffered = !!(c_size & MUSB_FIFOSZ_DPB);
 		hw_ep->max_packet_sz_rx = maxpacket;
 		break;
 	case FIFO_RXTX:
 		musb_writeb(mbase, MUSB_TXFIFOSZ, c_size);
 		musb_writew(mbase, MUSB_TXFIFOADD, c_off);
+		musb->context.index_regs[hw_ep->epnum].s_txfifosz = c_size;
+		musb->context.index_regs[hw_ep->epnum].s_txfifoadd = c_off;
 		hw_ep->rx_double_buffered = !!(c_size & MUSB_FIFOSZ_DPB);
 		hw_ep->max_packet_sz_rx = maxpacket;
 
 		musb_writeb(mbase, MUSB_RXFIFOSZ, c_size);
 		musb_writew(mbase, MUSB_RXFIFOADD, c_off);
+		musb->context.index_regs[hw_ep->epnum].s_rxfifosz = c_size;
+		musb->context.index_regs[hw_ep->epnum].s_rxfifoadd = c_off;
 		hw_ep->tx_double_buffered = hw_ep->rx_double_buffered;
 		hw_ep->max_packet_sz_tx = maxpacket;
 
@@ -1363,6 +1432,8 @@ static int ep_config_from_table(struct musb *musb)
 	if (musb->config->fifo_cfg) {
 		cfg = musb->config->fifo_cfg;
 		n = musb->config->fifo_cfg_size;
+		if (is_host_active(musb) && musb->config->host_fifo_cfg)
+			cfg = musb->config->host_fifo_cfg;
 		goto done;
 	}
 
@@ -1438,6 +1509,12 @@ done:
 	return 0;
 }
 
+
+int musb_reset_all_fifo_2_default(struct musb *musb)
+{
+	return ep_config_from_table(musb);
+}
+EXPORT_SYMBOL_GPL(musb_reset_all_fifo_2_default);
 
 /*
  * ep_config_from_hw - when MUSB_C_DYNFIFO_DEF is false
@@ -2032,7 +2109,7 @@ static void musb_recover_from_babble(struct musb *musb)
  */
 
 static struct musb *allocate_instance(struct device *dev,
-		const struct musb_hdrc_config *config, void __iomem *mbase)
+		struct musb_hdrc_config *config, void __iomem *mbase)
 {
 	struct musb		*musb;
 	struct musb_hw_ep	*ep;
@@ -2227,6 +2304,10 @@ musb_init_controller(struct device *dev, int nIrq, void __iomem *ctrl)
 	musb->min_power = plat->min_power;
 	musb->ops = plat->platform_ops;
 	musb->port_mode = plat->mode;
+#ifdef CONFIG_USB_MUSB_SPRD
+	if (plat->board_data)
+		musb->power_always_on = *((bool *)plat->board_data);
+#endif
 
 	/*
 	 * Initialize the default IO functions. At least omap2430 needs

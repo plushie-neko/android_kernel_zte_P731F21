@@ -20,6 +20,9 @@
 
 #include "musb_core.h"
 #include "musb_trace.h"
+#ifdef CONFIG_USB_SPRD_DMA
+#include "sprd_musbhsdma.h"
+#endif
 
 
 /* ----------------------------------------------------------------------- */
@@ -1171,12 +1174,28 @@ struct free_record {
  */
 void musb_ep_restart(struct musb *musb, struct musb_request *req)
 {
+#ifdef CONFIG_USB_SPRD_DMA
+	struct dma_controller *c = musb->dma_controller;
+	struct musb_ep *musb_ep;
+	struct dma_channel *channel;
+	struct usb_request *request = &req->request;
+
+	musb_ep_select(musb->mregs, req->epnum);
+	musb_ep = req->ep;
+	channel = musb_ep->dma;
+	c->channel_program(channel,
+		musb_ep->packet_sz,
+		req->tx,
+		request->dma + request->actual,
+		request->length - request->actual);
+#else
 	trace_musb_req_start(req);
 	musb_ep_select(musb->mregs, req->epnum);
 	if (req->tx)
 		txstate(musb, req);
 	else
 		rxstate(musb, req);
+#endif
 }
 
 static int musb_ep_restart_resume_work(struct musb *musb, void *data)
@@ -1230,7 +1249,15 @@ static int musb_gadget_queue(struct usb_ep *ep, struct usb_request *req,
 	request->epnum = musb_ep->current_epnum;
 	request->tx = musb_ep->is_in;
 
-	map_dma_buffer(request, musb, musb_ep);
+	if (request->tx) {
+		status = usb_gadget_map_request(&musb->g, req, (int)(request->tx));
+		if (status) {
+			musb_dbg(musb, "failed to map request");
+			return status;
+		}
+	} else {
+		map_dma_buffer(request, musb, musb_ep);
+	}
 
 	spin_lock_irqsave(&musb->lock, lockflags);
 
@@ -1247,7 +1274,13 @@ static int musb_gadget_queue(struct usb_ep *ep, struct usb_request *req,
 	list_add_tail(&request->list, &musb_ep->req_list);
 
 	/* it this is the head of the queue, start i/o ... */
+#ifdef CONFIG_USB_SPRD_LINKFIFO
+	if ((ep->linkfifo && !musb_ep->busy &&
+	     !musb_linknode_full(musb, request->tx)) ||
+	    (!musb_ep->busy && &request->list == musb_ep->req_list.next)) {
+#else
 	if (!musb_ep->busy && &request->list == musb_ep->req_list.next) {
+#endif
 		status = musb_queue_resume_work(musb,
 						musb_ep_restart_resume_work,
 						request);
@@ -1726,6 +1759,31 @@ init_peripheral_ep(struct musb *musb, struct musb_ep *ep, u8 epnum, int is_in)
 		list_add_tail(&ep->end_point.ep_list, &musb->g.ep_list);
 	}
 
+#ifdef CONFIG_USB_SPRD_DMA
+#ifdef CONFIG_USB_SPRD_LINKFIFO
+	if (epnum) {
+		int i;
+
+		for (i = 0; i < CHN_MAX_QUEUE_SIZE; i++) {
+			ep->dma_linklist[i] = dma_alloc_coherent(musb->controller,
+				sizeof(struct linklist_node_s) * LISTNODE_NUM,
+				&ep->list_dma_addr[i], GFP_KERNEL);
+			if (!ep->dma_linklist[i])
+				dev_err(musb->controller,
+					"failed to allocate dma linklist[%d]\n", i);
+		}
+	}
+#else
+	if (epnum) {
+		ep->dma_linklist = dma_alloc_coherent(musb->controller,
+			sizeof(struct linklist_node_s) * LISTNODE_NUM,
+			&ep->list_dma_addr, GFP_KERNEL);
+		if (!ep->dma_linklist)
+			dev_err(musb->controller, "failed to allocate dma linklist\n");
+	}
+#endif
+#endif
+
 	if (!epnum || hw_ep->is_shared_fifo) {
 		ep->end_point.caps.dir_in = true;
 		ep->end_point.caps.dir_out = true;
@@ -1733,6 +1791,55 @@ init_peripheral_ep(struct musb *musb, struct musb_ep *ep, u8 epnum, int is_in)
 		ep->end_point.caps.dir_in = true;
 	else
 		ep->end_point.caps.dir_out = true;
+}
+
+static void
+free_peripheral_ep(struct musb *musb, struct musb_ep *ep, u8 epnum)
+{
+#ifdef CONFIG_USB_SPRD_DMA
+#ifdef CONFIG_USB_SPRD_LINKFIFO
+	int i;
+
+	if (epnum) {
+		for (i = 0; i < CHN_MAX_QUEUE_SIZE; i++) {
+			if (ep->dma_linklist[i]) {
+				dma_free_coherent(musb->controller,
+					sizeof(struct linklist_node_s) * LISTNODE_NUM,
+					ep->dma_linklist[i], ep->list_dma_addr[i]);
+				ep->dma_linklist[i] = NULL;
+				ep->list_dma_addr[i] = 0;
+			}
+		}
+	}
+#else
+	if (epnum && ep->dma_linklist) {
+		dma_free_coherent(musb->controller,
+			sizeof(struct linklist_node_s) * LISTNODE_NUM,
+			ep->dma_linklist, ep->list_dma_addr);
+		ep->dma_linklist = NULL;
+		ep->list_dma_addr = 0;
+	}
+#endif
+#endif
+}
+
+static inline void musb_g_free_endpoints(struct musb *musb)
+{
+	u8 epnum;
+	struct musb_hw_ep *hw_ep;
+
+	for (epnum = 0, hw_ep = musb->endpoints;
+	     epnum < musb->nr_endpoints;
+	     epnum++, hw_ep++) {
+		if (hw_ep->is_shared_fifo) {
+			free_peripheral_ep(musb, &hw_ep->ep_in, epnum);
+		} else {
+			if (hw_ep->max_packet_sz_tx)
+				free_peripheral_ep(musb, &hw_ep->ep_in, epnum);
+			if (hw_ep->max_packet_sz_rx)
+				free_peripheral_ep(musb, &hw_ep->ep_out, epnum);
+		}
+	}
 }
 
 /*
@@ -1784,6 +1891,7 @@ int musb_gadget_setup(struct musb *musb)
 	musb->g.ops = &musb_gadget_operations;
 	musb->g.max_speed = USB_SPEED_HIGH;
 	musb->g.speed = USB_SPEED_UNKNOWN;
+	musb->g.sg_supported = true;
 
 	MUSB_DEV_MODE(musb);
 	musb->xceiv->otg->state = OTG_STATE_B_IDLE;
@@ -1815,6 +1923,7 @@ void musb_gadget_cleanup(struct musb *musb)
 		return;
 
 	cancel_delayed_work_sync(&musb->gadget_work);
+	musb_g_free_endpoints(musb);
 	usb_del_gadget_udc(&musb->g);
 }
 
