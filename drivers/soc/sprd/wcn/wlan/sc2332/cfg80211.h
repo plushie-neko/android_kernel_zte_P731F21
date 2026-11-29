@@ -133,10 +133,18 @@ struct sprdwl_sched_scan_buf {
 	size_t ie_len;
 };
 
+/* Fixed wire format expected by Marlin2 SC2332 firmware (matches 4.14 ieee80211_reg_rule) */
+struct sprdwl_ieee80211_reg_rule {
+	struct ieee80211_freq_range freq_range;
+	struct ieee80211_power_rule power_rule;
+	u32 flags;
+	u32 dfs_cac_ms;
+};
+
 struct sprdwl_ieee80211_regdomain {
 	u32 n_reg_rules;
 	char alpha2[2];
-	struct ieee80211_reg_rule reg_rules[];
+	struct sprdwl_ieee80211_reg_rule reg_rules[];
 };
 
 struct sprdwl_vif;
