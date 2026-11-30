@@ -301,9 +301,13 @@ static struct drm_driver sprd_drm_drv = {
 	.gem_free_object_unlocked	= sprd_gem_free_object,
 	.dumb_create		= sprd_gem_cma_dumb_create,
 
+	.prime_handle_to_fd	= drm_gem_prime_handle_to_fd,
 	.prime_fd_to_handle	= drm_gem_prime_fd_to_handle,
 	.gem_prime_import	= drm_gem_prime_import,
+	.gem_prime_export	= drm_gem_prime_export,
+	.gem_prime_get_sg_table	= sprd_gem_cma_prime_get_sg_table,
 	.gem_prime_import_sg_table = sprd_gem_prime_import_sg_table,
+	.gem_prime_mmap		= sprd_gem_cma_prime_mmap,
 
 	.ioctls			= sprd_ioctls,
 	.num_ioctls		= ARRAY_SIZE(sprd_ioctls),

@@ -17,6 +17,7 @@ struct panfrost_mmu;
 struct panfrost_job_slot;
 struct panfrost_job;
 struct panfrost_perfcnt;
+struct regmap;
 
 #define NUM_JOB_SLOTS 3
 
@@ -68,6 +69,10 @@ struct panfrost_device {
 	struct clk *bus_clock;
 	struct regulator *regulator;
 	struct reset_control *rstc;
+	struct regmap *sprd_top_regmap;
+	u32 sprd_top_args[2];
+	struct clk **sprd_clk_srcs;
+	int sprd_clk_num;
 
 	struct panfrost_features features;
 

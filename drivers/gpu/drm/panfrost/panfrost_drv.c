@@ -666,6 +666,7 @@ static const struct of_device_id dt_match[] = {
 	{ .compatible = "arm,mali-t720" },
 	{ .compatible = "arm,mali-t760" },
 	{ .compatible = "arm,mali-t820" },
+	{ .compatible = "sprd,mali-midgard" },
 	{ .compatible = "arm,mali-t830" },
 	{ .compatible = "arm,mali-t860" },
 	{ .compatible = "arm,mali-t880" },

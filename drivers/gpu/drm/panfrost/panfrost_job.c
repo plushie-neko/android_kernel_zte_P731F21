@@ -512,6 +512,8 @@ int panfrost_job_init(struct panfrost_device *pfdev)
 
 	irq = platform_get_irq_byname(to_platform_device(pfdev->dev), "job");
 	if (irq <= 0)
+		irq = platform_get_irq_byname(to_platform_device(pfdev->dev), "JOB");
+	if (irq <= 0)
 		return -ENODEV;
 
 	ret = devm_request_irq(pfdev->dev, irq, panfrost_job_irq_handler,

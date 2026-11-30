@@ -360,6 +360,8 @@ int panfrost_gpu_init(struct panfrost_device *pfdev)
 
 	irq = platform_get_irq_byname(to_platform_device(pfdev->dev), "gpu");
 	if (irq <= 0)
+		irq = platform_get_irq_byname(to_platform_device(pfdev->dev), "GPU");
+	if (irq <= 0)
 		return -ENODEV;
 
 	err = devm_request_irq(pfdev->dev, irq, panfrost_gpu_irq_handler,

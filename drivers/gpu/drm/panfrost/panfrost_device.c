@@ -3,8 +3,13 @@
 /* Copyright 2019 Linaro, Ltd, Rob Herring <robh@kernel.org> */
 
 #include <linux/clk.h>
+#include <linux/clk-provider.h>
+#include <linux/delay.h>
+#include <linux/mfd/syscon.h>
+#include <linux/of.h>
 #include <linux/reset.h>
 #include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 
 #include "panfrost_device.h"
@@ -37,10 +42,123 @@ static void panfrost_reset_fini(struct panfrost_device *pfdev)
 	reset_control_assert(pfdev->rstc);
 }
 
+static int panfrost_sprd_clk_init(struct panfrost_device *pfdev)
+{
+	struct device_node *np = pfdev->dev->of_node;
+	u32 freq_khz = 0, clk_idx = 0;
+	int clk_cnt, i, err;
+
+	pfdev->sprd_top_regmap = syscon_regmap_lookup_by_name(np, "top_force_shutdown");
+	if (IS_ERR_OR_NULL(pfdev->sprd_top_regmap))
+		return -EPROBE_DEFER;
+
+	err = syscon_get_args_by_name(np, "top_force_shutdown", 2, pfdev->sprd_top_args);
+	if (err < 2)
+		return err < 0 ? err : -EINVAL;
+
+	/* Deassert GPU top-domain force shutdown before enabling clocks */
+	regmap_update_bits(pfdev->sprd_top_regmap, pfdev->sprd_top_args[0],
+			   pfdev->sprd_top_args[1], ~pfdev->sprd_top_args[1]);
+	udelay(300);
+
+	pfdev->bus_clock = of_clk_get(np, 0);
+	pfdev->clock = of_clk_get(np, 1);
+	if (IS_ERR_OR_NULL(pfdev->bus_clock) || IS_ERR_OR_NULL(pfdev->clock)) {
+		if (!IS_ERR_OR_NULL(pfdev->bus_clock))
+			clk_put(pfdev->bus_clock);
+		if (!IS_ERR_OR_NULL(pfdev->clock))
+			clk_put(pfdev->clock);
+		pfdev->bus_clock = NULL;
+		pfdev->clock = NULL;
+		err = -EPROBE_DEFER;
+		goto err_power_off;
+	}
+
+	clk_cnt = of_clk_get_parent_count(np);
+	if (clk_cnt <= 2) {
+		err = -EPROBE_DEFER;
+		goto err_put_core_clks;
+	}
+
+	pfdev->sprd_clk_num = clk_cnt - 2;
+	pfdev->sprd_clk_srcs = devm_kcalloc(pfdev->dev, pfdev->sprd_clk_num,
+					    sizeof(*pfdev->sprd_clk_srcs), GFP_KERNEL);
+	if (!pfdev->sprd_clk_srcs) {
+		err = -ENOMEM;
+		goto err_put_core_clks;
+	}
+
+	for (i = 0; i < pfdev->sprd_clk_num; i++) {
+		pfdev->sprd_clk_srcs[i] = of_clk_get(np, i + 2);
+		if (IS_ERR_OR_NULL(pfdev->sprd_clk_srcs[i])) {
+			pfdev->sprd_clk_srcs[i] = NULL;
+			err = -EPROBE_DEFER;
+			goto err_disable_srcs;
+		}
+		err = clk_prepare_enable(pfdev->sprd_clk_srcs[i]);
+		if (err) {
+			clk_put(pfdev->sprd_clk_srcs[i]);
+			pfdev->sprd_clk_srcs[i] = NULL;
+			goto err_disable_srcs;
+		}
+	}
+
+	err = clk_prepare_enable(pfdev->bus_clock);
+	if (err)
+		goto err_disable_srcs;
+
+	err = clk_prepare_enable(pfdev->clock);
+	if (err)
+		goto err_disable_bus;
+
+	udelay(300);
+
+	/* Program default OPP0 rate and parent clock from sprd,dfs-lists */
+	if (!of_property_read_u32_index(np, "sprd,dfs-lists", 0, &freq_khz) &&
+	    !of_property_read_u32_index(np, "sprd,dfs-lists", 2, &clk_idx) &&
+	    clk_idx >= 2 && (clk_idx - 2) < pfdev->sprd_clk_num) {
+		struct clk *src = pfdev->sprd_clk_srcs[clk_idx - 2];
+
+		clk_set_parent(pfdev->clock, src);
+		if (freq_khz)
+			clk_set_rate(src, (unsigned long)freq_khz * 1000);
+		clk_set_parent(pfdev->clock, src);
+	}
+
+	dev_info(pfdev->dev, "sprd GPU clock rate = %lu\n",
+		 clk_get_rate(pfdev->clock));
+
+	return 0;
+
+err_disable_bus:
+	clk_disable_unprepare(pfdev->bus_clock);
+err_disable_srcs:
+	for (i = 0; i < pfdev->sprd_clk_num; i++) {
+		if (pfdev->sprd_clk_srcs[i]) {
+			clk_disable_unprepare(pfdev->sprd_clk_srcs[i]);
+			clk_put(pfdev->sprd_clk_srcs[i]);
+			pfdev->sprd_clk_srcs[i] = NULL;
+		}
+	}
+	pfdev->sprd_clk_srcs = NULL;
+err_put_core_clks:
+	clk_put(pfdev->clock);
+	clk_put(pfdev->bus_clock);
+	pfdev->clock = NULL;
+	pfdev->bus_clock = NULL;
+err_power_off:
+	regmap_update_bits(pfdev->sprd_top_regmap, pfdev->sprd_top_args[0],
+			   pfdev->sprd_top_args[1], pfdev->sprd_top_args[1]);
+	return err;
+}
+
 static int panfrost_clk_init(struct panfrost_device *pfdev)
 {
 	int err;
 	unsigned long rate;
+
+	if (of_device_is_compatible(pfdev->dev->of_node, "sprd,mali-midgard"))
+		return panfrost_sprd_clk_init(pfdev);
 
 	pfdev->clock = devm_clk_get(pfdev->dev, NULL);
 	if (IS_ERR(pfdev->clock)) {
@@ -82,17 +200,42 @@ disable_clock:
 
 static void panfrost_clk_fini(struct panfrost_device *pfdev)
 {
+	int i;
+
 	clk_disable_unprepare(pfdev->bus_clock);
 	clk_disable_unprepare(pfdev->clock);
+
+	if (pfdev->sprd_clk_srcs) {
+		clk_put(pfdev->bus_clock);
+		clk_put(pfdev->clock);
+		for (i = 0; i < pfdev->sprd_clk_num; i++) {
+			if (pfdev->sprd_clk_srcs[i]) {
+				clk_disable_unprepare(pfdev->sprd_clk_srcs[i]);
+				clk_put(pfdev->sprd_clk_srcs[i]);
+			}
+		}
+	}
+
+	if (pfdev->sprd_top_regmap)
+		regmap_update_bits(pfdev->sprd_top_regmap, pfdev->sprd_top_args[0],
+				   pfdev->sprd_top_args[1], pfdev->sprd_top_args[1]);
 }
 
 static int panfrost_regulator_init(struct panfrost_device *pfdev)
 {
 	int ret;
 
-	pfdev->regulator = devm_regulator_get(pfdev->dev, "mali");
+	/* SC7731E shares vddcore (>= 0.90 V) with no dedicated GPU regulator */
+	if (of_device_is_compatible(pfdev->dev->of_node, "sprd,mali-midgard"))
+		return 0;
+
+	pfdev->regulator = devm_regulator_get_optional(pfdev->dev, "mali");
 	if (IS_ERR(pfdev->regulator)) {
 		ret = PTR_ERR(pfdev->regulator);
+		if (ret == -ENODEV) {
+			pfdev->regulator = NULL;
+			return 0;
+		}
 		dev_err(pfdev->dev, "failed to get regulator: %d\n", ret);
 		return ret;
 	}
@@ -108,7 +251,8 @@ static int panfrost_regulator_init(struct panfrost_device *pfdev)
 
 static void panfrost_regulator_fini(struct panfrost_device *pfdev)
 {
-	regulator_disable(pfdev->regulator);
+	if (pfdev->regulator)
+		regulator_disable(pfdev->regulator);
 }
 
 int panfrost_device_init(struct panfrost_device *pfdev)
