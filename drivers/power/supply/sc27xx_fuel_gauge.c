@@ -426,9 +426,11 @@ static int sc27xx_fgu_get_clbcnt(struct sc27xx_fgu_data *data, int *clb_cnt)
 
 static s64 sc27xx_fgu_div_round_closest_s64(s64 dividend, s64 divisor)
 {
+	s64 half = div_s64(divisor, 2);
+
 	if (dividend >= 0)
-		return div64_s64(dividend + divisor / 2, divisor);
-	return div64_s64(dividend - divisor / 2, divisor);
+		return div64_s64(dividend + half, divisor);
+	return div64_s64(dividend - half, divisor);
 }
 
 static int sc27xx_fgu_get_capacity(struct sc27xx_fgu_data *data, int *cap)
